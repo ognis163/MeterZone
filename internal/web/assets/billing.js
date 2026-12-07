@@ -44,6 +44,7 @@
   const archiveStatus = document.querySelector('#archive-status');
   let previewTimer, previewController, revision = 0, issuing = false, downloading = false, preparingAdvance = false;
   let draftDB;
+  let filesRevision = 0, savingFiles = false;
   let restoring = true;
   const draftState = document.querySelector('#draft-state');
   const missingButton = document.querySelector('#bill-missing');
@@ -59,18 +60,36 @@
       (incomplete ? 'Осталось заполнить полей: ' + incomplete : 'Готово к выпуску') +
       ' · К оплате: ' + total + ' · Счёт и акт · Вложений: ' + count;
   }
-  function persistDraft(withFiles = false) {
+  async function persistDraft(withFiles = false) {
     summarize();
     if (restoring || !draftDB || issuing) return;
-    const tx = draftDB.transaction(['fields','files'], 'readwrite');
-    tx.objectStore('fields').put(Object.fromEntries(draftFields().map(el => [el.name,el.value])),path);
-    if (withFiles) {
-      const groups = [...files].map(([kind,group]) => [kind,group.map(file => ({file,amount:advanceAmounts.get(file)})),
-        [...waterSources].filter(([,source]) => source === kind).map(([row]) => row)]);
-      tx.objectStore('files').put(groups,path);
+    const revision = withFiles ? ++filesRevision : filesRevision;
+    try {
+      let groups;
+      if (withFiles) {
+        savingFiles = true;
+        draftState.textContent = 'Сохранение черновика…';
+        groups = await Promise.all([...files].map(async ([kind, group]) => {
+          const entries = await Promise.all(group.map(async file => ({
+            name:file.name, type:file.type, lastModified:file.lastModified,
+            bytes:(await bytesOf(file)).buffer, amount:advanceAmounts.get(file)
+          })));
+          return [kind, entries, [...waterSources].filter(([,source]) => source === kind).map(([row]) => row)];
+        }));
+        if (revision !== filesRevision || issuing) return;
+      }
+      const tx = draftDB.transaction(withFiles ? ['fields','files'] : ['fields'], 'readwrite');
+      tx.objectStore('fields').put(Object.fromEntries(draftFields().map(el => [el.name,el.value])),path);
+      if (withFiles) tx.objectStore('files').put(groups,path);
+      await new Promise((resolve,reject) => { tx.oncomplete=resolve; tx.onabort=reject; });
+      if (revision !== filesRevision) return;
+      if (withFiles) savingFiles = false;
+      if (!savingFiles) draftState.textContent = 'Черновик сохранён в этом браузере.';
+    } catch (_) {
+      if (revision !== filesRevision) return;
+      if (withFiles) savingFiles = false;
+      draftState.textContent = 'Черновик не сохранён. Проверьте свободное место в браузере.';
     }
-    tx.oncomplete = () => { draftState.textContent = 'Черновик сохранён в этом браузере.'; };
-    tx.onabort = () => { draftState.textContent = 'Черновик не сохранён. Проверьте свободное место в браузере.'; };
   }
   async function openDraft() {
     form.inert = true;
@@ -93,8 +112,10 @@
         draftState.textContent='Черновик восстановлен.';
       }
       for (const [kind,group,linkedRows = []] of groups || []) {
-        files.set(kind,group.map(({file,amount}) => {
-          if (amount !== undefined) advanceAmounts.set(file,amount);
+        files.set(kind,group.map(entry => {
+          const file = entry.file || new File([entry.bytes],entry.name,{type:entry.type,lastModified:entry.lastModified});
+          if (entry.bytes) fileContents.set(file,Promise.resolve(new Uint8Array(entry.bytes)));
+          if (entry.amount !== undefined) advanceAmounts.set(file,entry.amount);
           return file;
         }));
         for (const row of linkedRows) if (service(row)) waterSources.set(row, kind);
@@ -197,14 +218,15 @@
     field('amt_power_advance').value = complete
       ? (group.reduce((sum, file) => sum + advanceAmounts.get(file), 0) / 100).toFixed(2) : '';
   }
+  function bytesOf(file) {
+    if (!fileContents.has(file)) {
+      fileContents.set(file, file.arrayBuffer().then(buffer => new Uint8Array(buffer)));
+    }
+    return fileContents.get(file);
+  }
   async function sameFile(left, right) {
     if (left.size !== right.size) return false;
-    for (const file of [left, right]) {
-      if (!fileContents.has(file)) {
-        fileContents.set(file, file.arrayBuffer().then(buffer => new Uint8Array(buffer)));
-      }
-    }
-    const [a, b] = await Promise.all([fileContents.get(left), fileContents.get(right)]);
+    const [a, b] = await Promise.all([bytesOf(left), bytesOf(right)]);
     return a.every((byte, index) => byte === b[index]);
   }
   download.onclick = async () => {

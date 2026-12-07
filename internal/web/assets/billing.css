@@ -65,6 +65,7 @@
 .journal-month{border-top:1px solid var(--line)}
 .journal-month>summary{padding:14px 12px;list-style:none;cursor:pointer;font-size:14px}
 .journal-month>summary::-webkit-details-marker{display:none}
+.journal-month>summary>.ico{width:18px;height:18px}
 .journal-month[open]>summary{background:var(--surface-2)}
 .journal-month[open]>summary>.ico{transform:rotate(180deg)}
 .journal-reading-values{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px}
