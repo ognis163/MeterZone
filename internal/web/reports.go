@@ -41,7 +41,7 @@ func (s *Server) handleReportsForm(w http.ResponseWriter, r *http.Request) {
 
 type previewPageData struct {
 	Base
-	Doc      docgen.Document
+	Doc       docgen.Document
 	PDFHref   string
 	BackHref  string
 	BackLabel string
@@ -178,7 +178,10 @@ func (s *Server) buildDocRequest(r *http.Request) (docRequest, error) {
 		if from.MonthDiff(to) > 120 {
 			return docRequest{}, fmt.Errorf("период больше 10 лет")
 		}
-		yd := s.buildMoneyRange(obj, from, to, model.PeriodOf(now), scope, false)
+		yd, err := s.buildMoneyRange(obj, from, to, model.PeriodOf(now), scope)
+		if err != nil {
+			return docRequest{}, err
+		}
 		return docRequest{
 			doc:   chargesDocument(yd),
 			obj:   obj,

@@ -62,6 +62,9 @@ type Meter struct {
 	StartValue     float64 // показание на момент установки
 	InstalledOn    string  // YYYY-MM-DD, необязательно
 	ParentID       int64   // 0 — самостоятельный прибор, иначе суб-счётчик
+	ReplacesID     int64   // архивный прибор, который заменил этот счётчик
+	ReplacesName   string  // подпись предшественника в списке приборов объекта
+	ReplacedByID   int64   // вычисляется по связям приборов объекта
 	FinanceEnabled bool    // вести аванс и счёт по этому прибору
 	FinanceMode    string  // none, advance, bill, both
 	Archived       bool
@@ -173,6 +176,7 @@ func (m Meter) Detail() string {
 
 // Reading — показание прибора за конкретный месяц.
 type Reading struct {
+	Revision  string
 	MeterID   int64
 	Period    string
 	Value     float64

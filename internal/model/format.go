@@ -143,9 +143,16 @@ func ParseSignedValue(raw string) (float64, error) {
 	s := strings.TrimSpace(strings.ReplaceAll(raw, "\u2212", "-"))
 	s = strings.ReplaceAll(s, " ", "")
 	s = strings.ReplaceAll(s, "\u00a0", "")
-	s = strings.TrimPrefix(s, "+")
+	sign := 1.0
+	if strings.HasPrefix(s, "-") {
+		sign = -1
+	}
+	if strings.HasPrefix(s, "+") || strings.HasPrefix(s, "-") {
+		s = s[1:]
+	}
 	if s == "" {
 		return 0, fmt.Errorf("пустое значение")
 	}
-	return ParseValue(s)
+	v, err := ParseValue(s)
+	return sign * v, err
 }

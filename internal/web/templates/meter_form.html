@@ -41,14 +41,14 @@
     <div class="field">
       <label for="serial">Заводской номер</label>
       <input id="serial" type="text" name="serial" value="{{.Meter.Serial}}" maxlength="60" autocomplete="off">
-      <p class="hint">Смена номера — замена счётчика: в этом и следующем месяце можно указать показания меньше предыдущих.</p>
+      
     </div>
 
     <div class="field">
       <label for="start_value">Начальные показания</label>
       <input id="start_value" type="text" name="start_value" value="{{fmtInput .Meter.StartValue}}"
              inputmode="decimal" autocomplete="off" placeholder="0">
-      <p class="hint">От него считается первый расход. При смене заводского номера в этом же месяце можно указать показания меньше предыдущих.</p>
+      <p class="hint">Укажите отсчёт на момент установки этого прибора.</p>
     </div>
     <div class="field">
       <label for="installed_on">Дата установки</label>
@@ -57,6 +57,7 @@
       <p class="hint">Необязательно.</p>
     </div>
 
+    {{template "replacement_field" .}}
     <div class="dup-block span-2" data-dup-block>
       <div class="form-divider">
         <h3>Дублирующий счётчик</h3>
@@ -109,16 +110,7 @@
     </div>
   </div>
 
-  <div class="field">
-    <label for="finance_mode">Финансовый учёт</label>
-    <select id="finance_mode" name="finance_mode">
-      <option value="none" {{if eq .Meter.FinanceModeValue "none"}}selected{{end}}>Не вести</option>
-      <option value="advance" {{if eq .Meter.FinanceModeValue "advance"}}selected{{end}}>Только аванс</option>
-      <option value="bill" {{if eq .Meter.FinanceModeValue "bill"}}selected{{end}}>Только счёт</option>
-      <option value="both" {{if eq .Meter.FinanceModeValue "both"}}selected{{end}}>Аванс и счёт</option>
-    </select>
-    <p class="hint">Что показывать в блоке «Авансы | Счета» для этого прибора.</p>
-  </div>
+  
 
   {{if not .IsNew}}
   <label class="check">
@@ -137,7 +129,7 @@
 {{if not .IsNew}}
 <section class="panel panel-danger">
   <h2 class="h2">Удаление</h2>
-  <p class="hint">Показания прибора сохранятся в объекте за все месяцы. Для нового счётчика достаточно сменить заводской номер — тогда в этом и следующем месяце можно ввести показания меньше предыдущих.</p>
+  <p class="hint">Показания прибора сохранятся в объекте за все месяцы. Для замены снимите прибор с учёта и выберите его в настройках нового счётчика.</p>
   <form method="post" action="/meters/{{.Meter.ID}}/delete"
         data-confirm="Удалить прибор? Введённые показания останутся в истории объекта.">
     <button class="btn btn-danger" type="submit">Удалить прибор</button>

@@ -2,11 +2,11 @@ package web
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
+	"indextro/internal/store"
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"indextro/internal/model"
 	"indextro/internal/report"
@@ -35,7 +35,11 @@ func (s *Server) entryContext(w http.ResponseWriter, r *http.Request) (model.Obj
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "не удалось прочитать данные"})
 		return model.Object{}, model.Period{}, false
 	}
-	period := s.periodParam(r, "m", model.PeriodOf(time.Now().In(s.Loc)))
+	period, err := model.ParsePeriod(r.URL.Query().Get("m"))
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": "Укажите корректный месяц."})
+		return model.Object{}, model.Period{}, false
+	}
 	return obj, period, true
 }
 
@@ -69,109 +73,45 @@ func (s *Server) handleAutoSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	raw := strings.TrimSpace(r.PostFormValue("value"))
-	if raw == "" {
-		if err := s.Store.DeleteReading(meter.ID, period.String()); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "не удалось удалить показания"})
+	expected := r.PostFormValue("revision")
+	input := store.ReadingInput{MeterID: meter.ID, Delete: raw == "", Expected: &expected}
+	if raw != "" {
+		v, err := model.ParseValue(raw)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "diff": nil})
-		return
+		input.Value = v
 	}
-	val, err := model.ParseValue(raw)
+	revision, err := s.Store.ApplyReadings([]store.ReadingInput{input}, period.String())
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		status := 500
+		if errors.Is(err, store.ErrStaleReading) {
+			status = 409
+		}
+		if errors.Is(err, store.ErrReadingRange) {
+			status = 400
+		}
+		msg := "Не удалось сохранить показания."
+		if status != 500 {
+			msg = err.Error()
+		}
+		writeJSON(w, status, map[string]string{"error": msg})
 		return
 	}
-	readings, _ := s.Store.ReadingsForObject(obj.ID)
-	prev, _, hasPrev := report.PrevReadingBase(*meter, readings[meter.ID], period)
-	if hasPrev && val < prev && !report.MeterResetAllows(*meter, period) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "меньше предыдущего показания " + model.FormatValue(prev),
-		})
-		return
-	}
-	if next, _, hasNext := report.NextReading(readings[meter.ID], period); hasNext && val > next {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "больше следующего показания " + model.FormatValue(next),
-		})
-		return
-	}
-	if err := s.Store.SaveReading(meter.ID, period.String(), val, ""); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "не удалось сохранить"})
-		return
-	}
-	resp := map[string]any{"ok": true}
-	if hasPrev {
-		resp["diff"] = model.Round3(val - prev)
-		if val < prev && report.MeterResetAllows(*meter, period) && meter.StartValue > 0 {
-			resp["diff"] = model.Round3(val - meter.StartValue)
+	response := map[string]any{"ok": true, "diff": nil, "revision": revision}
+	if input.Delete {
+		response["revision"] = ""
+	} else {
+		readings, err := s.Store.ReadingsForObject(obj.ID)
+		if err == nil {
+			od := report.ObjectData{Readings: readings}
+			if d, ok := od.OwnDiff(*meter, period); ok {
+				response["diff"] = d
+			}
 		}
 	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-// handlePatchMoney сохраняет одно поле финансов, не перезаписывая остальные.
-// POST /o/{id}/money  form: account, field (charged|advance|paid|advance_paid|
-// advance_sum|invoice_sum), value
-//
-// advance_sum и invoice_sum — поля таблицы начислений журнала: сумма аванса
-// и сумма счёта независимо от того, какие позиции включены у приборов.
-func (s *Server) handlePatchMoney(w http.ResponseWriter, r *http.Request) {
-	obj, period, ok := s.entryContext(w, r)
-	if !ok {
-		return
-	}
-	field := strings.TrimSpace(r.PostFormValue("field"))
-	raw := strings.TrimSpace(r.PostFormValue("value"))
-
-	acc := model.Account(strings.TrimSpace(r.PostFormValue("account")))
-	if !model.ValidAccount(string(acc)) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "неизвестный счёт"})
-		return
-	}
-
-	var apply func(*model.Money)
-	switch field {
-	case "charged":
-		v, err := parseMoney(raw)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		apply = func(m *model.Money) { m.Charged = model.Round2(v) }
-	case "advance":
-		v, err := parseMoney(raw)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		apply = func(m *model.Money) { m.AdvanceSum = model.Round2(v) }
-	case "paid":
-		paid := raw == "1" || raw == "true" || raw == "on"
-		apply = func(m *model.Money) { m.PaidFlag = paid }
-	case "advance_paid":
-		paid := raw == "1" || raw == "true" || raw == "on"
-		apply = func(m *model.Money) { m.AdvancePaid = paid }
-	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "неизвестное поле"})
-		return
-	}
-
-	if err := s.Store.PatchMoney(obj.ID, period.String(), acc, apply); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "не удалось сохранить"})
-		return
-	}
-	all, _ := s.Store.MoneyForMonth(obj.ID, period.String())
-	m := all[acc]
-	resp := map[string]any{
-		"ok":      true,
-		"charged": model.FormatValue(m.Charged),
-		"advance": model.FormatValue(m.Advance()),
-		"paid":    m.IsPaid(),
-		"debt":    fmt.Sprintf("%.2f", m.Debt()),
-		"status":  moneyStatus(m),
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, 200, response)
 }
 
 // helper-функции для обработчиков

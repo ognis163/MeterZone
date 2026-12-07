@@ -53,7 +53,11 @@ func ParsePeriod(s string) (Period, error) {
 	if err != nil {
 		return Period{}, fmt.Errorf("некорректный месяц")
 	}
-	return NewPeriod(year, month)
+	p, err := NewPeriod(year, month)
+	if err == nil && p.String() != s {
+		return Period{}, fmt.Errorf("некорректный формат месяца")
+	}
+	return p, err
 }
 
 // PeriodOf возвращает период даты.

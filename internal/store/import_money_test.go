@@ -45,7 +45,16 @@ func TestImportLegacyMoney(t *testing.T) {
 	if stats.Money != 2 {
 		t.Fatalf("начислений %d, ожидалось 2", stats.Money)
 	}
+	for _, key := range []string{"", "intentional", "intentional"} {
+		other, err := st.ImportLegacyCopy(path, key)
+		if err != nil || other != stats {
+			t.Fatalf("повтор импорта: %+v, %v", other, err)
+		}
+	}
 	objs, _ := st.Objects(false)
+	if len(objs) != 2 {
+		t.Fatalf("объекты после повторов: %d", len(objs))
+	}
 	money, err := st.MoneyForMonth(objs[0].ID, "2026-01")
 	if err != nil {
 		t.Fatal(err)

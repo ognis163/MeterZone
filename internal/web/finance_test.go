@@ -1,45 +1,18 @@
 package web
 
 import (
+	"database/sql"
+	"indextro/internal/billing"
+	"indextro/internal/store"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"indextro/internal/model"
 )
-
-func TestFinanceHidesMoneyPanel(t *testing.T) {
-	_, st, h := newTestServer(t)
-	obj := model.Object{Name: "Без финансов", Kind: model.KindHouse}
-	if err := st.SaveObject(&obj); err != nil {
-		t.Fatal(err)
-	}
-	m := model.Meter{ObjectID: obj.ID, Resource: model.WaterCold, Label: "Кухня"}
-	if err := st.SaveMeter(&m); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.SaveMoney([]model.Money{{ObjectID: obj.ID, Period: "2026-10", Account: model.AccountWaterCold, Charged: 100, Paid: 50}}, "2026-10"); err != nil {
-		t.Fatal(err)
-	}
-
-	rr := request(t, h, http.MethodGet, "/?object="+itoa(obj.ID)+"&m=2026-10", nil, "")
-	if rr.Code != http.StatusOK {
-		t.Fatalf("код %d", rr.Code)
-	}
-	if strings.Contains(rr.Body.String(), "finance-panel") {
-		t.Fatal("при выключенном финучёте блок денег виден")
-	}
-
-	m.FinanceEnabled = true
-	if err := st.SaveMeter(&m); err != nil {
-		t.Fatal(err)
-	}
-	rr = request(t, h, http.MethodGet, "/?object="+itoa(obj.ID)+"&m=2026-10", nil, "")
-	if !strings.Contains(rr.Body.String(), "finance-panel") {
-		t.Fatal("при включённом финучёте блока денег нет")
-	}
-}
 
 func TestReportsPreviewUsesResourceNames(t *testing.T) {
 	_, _, h := newTestServer(t)
@@ -85,125 +58,229 @@ func TestRecordTotals(t *testing.T) {
 	}
 }
 
-// TestJournalMoneyRespectsScope — таблица «Начисления» в журнале
-// показывает только те счета, которые выбраны фильтром «Что включить».
-func TestJournalMoneyRespectsScope(t *testing.T) {
+func TestBillingChargesAndPayment(t *testing.T) {
 	_, st, h := newTestServer(t)
-	period := "2026-10"
-	items := []model.Money{
-		{ObjectID: 1, Period: period, Account: model.AccountWaterCold, Charged: 1000, PaidFlag: true},
-		{ObjectID: 1, Period: period, Account: model.AccountWaterHot, Charged: 500, PaidFlag: true},
-		{ObjectID: 1, Period: period, Account: model.AccountEnergy, Charged: 3000, PaidFlag: true},
-	}
-	for _, it := range items {
-		if err := st.SaveMoney([]model.Money{it}, period); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	// scope → строки ресурсов и суммы за месяц.
-	type want struct {
-		labels []string
-		absent []string
-		totals []string
-	}
-	cases := map[string]want{
-		"all": {
-			labels: []string{"Холодная вода", "Горячая вода", "Электроэнергия"},
-			totals: []string{"3 000 ₽", "1 000 ₽", "500 ₽"},
-		},
-		"water": {
-			labels: []string{"Холодная вода", "Горячая вода"},
-			absent: []string{"Электроэнергия"},
-			totals: []string{"1 000 ₽", "500 ₽"},
-		},
-		"energy": {
-			labels: []string{"Электроэнергия"},
-			absent: []string{"Холодная вода", "Горячая вода"},
-			totals: []string{"3 000 ₽"},
-		},
-	}
-	for scope, w := range cases {
-		rr := request(t, h, http.MethodGet,
-			"/journal?object=1&from=2026-10&to=2026-10&scope="+scope, nil, "")
-		if rr.Code != http.StatusOK {
-			t.Fatalf("%s: код %d", scope, rr.Code)
-		}
-		body := rr.Body.String()
-		if !strings.Contains(body, `class="money-table"`) {
-			t.Fatalf("%s: нет таблицы начислений", scope)
-		}
-		for _, label := range w.labels {
-			if !strings.Contains(body, ">"+label+"</span>") {
-				t.Fatalf("%s: нет строки %q", scope, label)
-			}
-		}
-		for _, label := range w.absent {
-			if strings.Contains(body, ">"+label+"</span>") {
-				t.Fatalf("%s: лишняя строка %q", scope, label)
-			}
-		}
-		for _, sum := range w.totals {
-			if !strings.Contains(body, `data-total>`+sum) {
-				t.Fatalf("%s: нет итога %q", scope, sum)
-			}
-		}
-	}
-}
-
-// TestJournalMoneyMarksPositionsSeparately — аванс и счёт отмечаются
-// оплаченными по отдельности, а «Итого» показывает остаток.
-func TestJournalMoneyMarksPositionsSeparately(t *testing.T) {
-	_, st, h := newTestServer(t)
-	period := "2026-10"
-	if err := st.SaveMoney([]model.Money{{
-		ObjectID: 1, Period: period, Account: model.AccountEnergy,
-		Charged: 3000, AdvanceSum: 1000, AdvancePaid: true,
-	}}, period); err != nil {
+	period := model.Period{Year: 2026, Month: 9}
+	c := billing.Default()
+	c.Services = []string{"power", "cold"}
+	c.PowerWithAdvance = true
+	c.Enabled = true
+	if err := st.SaveBillingSettings(1, c, nil); err != nil {
 		t.Fatal(err)
 	}
-	rr := request(t, h, http.MethodGet,
-		"/journal?object=1&from=2026-10&to=2026-10&scope=energy", nil, "")
-	if rr.Code != http.StatusOK {
-		t.Fatalf("код %d", rr.Code)
+	entry := "/?object=1&m=2026-09"
+	journal := "/journal?object=1&from=2026-09&to=2026-09"
+	payment := "/o/1/billing/2026-09/payment"
+	setPaid := func(path, value string) int {
+		return request(t, h, http.MethodPost, path, url.Values{"paid": {value}}, "http://example.com").Code
 	}
-	body := rr.Body.String()
-	if got := strings.Count(body, "money-cell is-paid"); got != 1 {
-		t.Fatalf("оплаченных позиций %d, ожидалась 1", got)
+	if setPaid(payment, "1") != http.StatusNotFound {
+		t.Fatal("payment accepted before issue")
 	}
-	if got := strings.Count(body, "money-cell is-unpaid"); got != 1 {
-		t.Fatalf("неоплаченных позиций %d, ожидалась 1", got)
+	if page := request(t, h, "GET", entry, nil, "").Body.String(); !strings.Contains(page, "Начисления появятся") || strings.Contains(page, "data-invoice-payment") {
+		t.Fatal("incorrect empty state")
 	}
-	if !strings.Contains(body, "к оплате 3 000 ₽") {
-		t.Fatal("нет остатка к оплате по счёту")
-	}
-}
-
-// TestJournalMoneyHiddenWithoutFinance — таблица начислений не показывается,
-// если ни у одного прибора не включён финансовый учёт.
-func TestJournalMoneyHiddenWithoutFinance(t *testing.T) {
-	_, st, h := newTestServer(t)
-	meters, err := st.Meters(1, true)
+	err := st.IssueBilling(1, period.String(), func(b store.BillingSettings) (store.BillingPackage, error) {
+		d, err := billing.NewDocument(b.Config, "Дом", period, "2026-09-30", b.Next, map[string]billing.Value{
+			"power_bill": {Amount: "2000.10"}, "power_advance": {Amount: "1000.25"}, "cold": {Quantity: "2", Amount: "300.50"},
+		}, true)
+		if err != nil {
+			return store.BillingPackage{}, err
+		}
+		zip, err := store.PackFiles([]store.BillingFile{{Name: "счёт.pdf", Data: []byte("invoice")}})
+		return store.BillingPackage{Document: d, Archive: zip}, err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range meters {
-		m := meters[i]
-		m.FinanceEnabled = false
-		m.FinanceMode = model.FinanceNone
-		if err := st.SaveMeter(&m); err != nil {
-			t.Fatal(err)
+	c.Enabled = false // Existing invoices still have a payable balance after setup changes.
+	if err := st.SaveBillingSettings(1, c, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"0", "1", "1", "0"} {
+		if code := setPaid(payment, value); code != http.StatusNoContent {
+			t.Fatal(code)
+		}
+		for _, path := range []string{entry, journal} {
+			rr := request(t, h, "GET", path, nil, "")
+			body := rr.Body.String()
+			wantPaid := "false"
+			if value == "1" {
+				wantPaid = "true"
+			}
+			for _, want := range []string{"3 300,85 ₽", "Электроэнергия за август 2026", "Аванс за электроэнергию за сентябрь 2026", "300,50 ₽", `data-invoice-payment="` + payment + `" aria-pressed="` + wantPaid + `"`, "</html>"} {
+				if rr.Code != 200 || !strings.Contains(body, want) {
+					t.Fatalf("%s missing %q", path, want)
+				}
+			}
+			if strings.Contains(body, "data-money-grid") || strings.Contains(body, "data-money-row") {
+				t.Fatal("manual charges editor still visible")
+			}
 		}
 	}
-	rr := request(t, h, http.MethodGet, "/journal?object=1&from=2026-10&to=2026-10", nil, "")
-	if rr.Code != http.StatusOK {
-		t.Fatalf("код %d", rr.Code)
+	if setPaid(payment, "invalid") != 400 || setPaid("/o/2/billing/2026-09/payment", "1") != 404 {
+		t.Fatal("invalid payment accepted")
 	}
-	body := rr.Body.String()
-	if strings.Contains(body, `class="money-table"`) {
-		t.Fatal("таблица начислений показана без финансового учёта")
+	water := request(t, h, "GET", journal+"&scope=water", nil, "").Body.String()
+	if !strings.Contains(water, "300,50 ₽") || strings.Contains(water, "2 000,10 ₽") {
+		t.Fatal("water scope included wrong invoice lines")
 	}
-	if !strings.Contains(body, "Финансовый учёт не включён") {
-		t.Fatal("нет подсказки про финансовый учёт")
+	if setPaid(payment, "1") != 204 {
+		t.Fatal("payment failed")
 	}
+	csv := request(t, h, "GET", "/export.csv?object=1&kind=charges&from=2026-09&to=2026-09&scope=water", nil, "").Body.String()
+	if !strings.Contains(csv, ";300,5;300,5;300,5;0") || strings.Contains(csv, "2 000,1") {
+		t.Fatal(csv)
+	}
+	report := request(t, h, "GET", "/reports/preview?object=1&kind=charges&from=2026-09&to=2026-09&scope=energy", nil, "")
+	if report.Code != 200 || !strings.Contains(report.Body.String(), "3 000,35") {
+		t.Fatalf("wrong charges report: %d", report.Code)
+	}
+}
+
+func TestRevisedPaidInvoiceAcrossRestoreAndReports(t *testing.T) {
+	srv, st, h := newTestServer(t)
+	period := model.Period{Year: 2026, Month: 11}
+	const month = "2026-11"
+	const path = "/o/1/billing/" + month
+	cfg := billing.Config{Enabled: true, Start: 1, Services: []string{"cold"}, Subject: "Счёт на {сумма}", Body: "По счёту №{номер} начислено {сумма}."}
+	if err := st.SaveBillingSettings(1, cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+	err := st.IssueBilling(1, month, func(b store.BillingSettings) (store.BillingPackage, error) {
+		doc, err := billing.NewDocument(b.Config, "Дом", period, "2026-11-30", b.Next, map[string]billing.Value{"cold": {Quantity: "10", Amount: "100"}}, true)
+		if err != nil {
+			return store.BillingPackage{}, err
+		}
+		// The v10 snapshot stored rendered mail only.
+		doc.MailTemplate = nil
+		archive, err := store.PackFiles([]store.BillingFile{{Name: "invoice.pdf", Data: []byte("invoice")}, {Name: "act.pdf", Data: []byte("act")}})
+		return store.BillingPackage{Document: doc, Archive: archive}, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetBillingPaid(1, month, true); err != nil {
+		t.Fatal(err)
+	}
+	// Build an authentic pre-change payment table. Test both direct upgrade and restore.
+	legacy, err := st.Backup(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", legacy.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("ALTER TABLE billing_payments DROP COLUMN paid_lines; PRAGMA user_version=10"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RestoreFrom(legacy.Path, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := store.Open(legacy.Path, time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := migrated.BillingStatus(1, month)
+	if err := migrated.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !original.Paid || original.AmountsFor(original.Lines[0]).Received != 10000 {
+		t.Fatal(original)
+	}
+	get := func(url string) string {
+		t.Helper()
+		res := request(t, h, "GET", url, nil, "")
+		if res.Code != 200 {
+			t.Fatalf("%s: %d %s", url, res.Code, res.Body.String())
+		}
+		return res.Body.String()
+	}
+	revisionField := regexp.MustCompile(`name="revision" value="([a-f0-9]+)"`)
+	edit := func(amount string) string {
+		t.Helper()
+		fields := revisionField.FindStringSubmatch(get(path + "/edit"))
+		if len(fields) != 2 {
+			t.Fatal("missing document revision")
+		}
+		res := request(t, h, "POST", path+"/edit", url.Values{"revision": {fields[1]}, "date": {"30.11.2026"}, "qty_cold": {"10"}, "amt_cold": {amount}}, "")
+		if res.Code != http.StatusSeeOther {
+			t.Fatalf("edit: %d %s", res.Code, res.Body.String())
+		}
+		return fields[1]
+	}
+	oldRevision := edit("120.00")
+	for _, url := range []string{"/?object=1&m=" + month, "/journal?object=1&from=" + month + "&to=" + month} {
+		if page := get(url); !strings.Contains(page, "Поступило 100,00 ₽. К доплате 20,00 ₽.") {
+			t.Fatal("partial payment missing on " + url)
+		}
+	}
+	if mail := get(path); !strings.Contains(mail, "Счёт на 120,00 ₽") || !strings.Contains(mail, "начислено 120,00 ₽.") {
+		t.Fatal("stale mail")
+	}
+	for _, action := range []string{"/payment", "/mail"} {
+		stale := request(t, h, "POST", path+action, url.Values{"revision": {oldRevision}, "paid": {"1"}}, "")
+		if stale.Code != 400 || !strings.Contains(stale.Body.String(), "изменился") {
+			t.Fatalf("stale %s: %d", action, stale.Code)
+		}
+	}
+	check := func(charged, received, due float64) {
+		t.Helper()
+		obj, err := st.Object(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := srv.buildMoneyRange(obj, period, period, period, "water")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data.Totals.Total != charged || data.Totals.Paid != received || data.Totals.Due != due {
+			t.Fatal(data.Totals)
+		}
+		doc := chargesDocument(data)
+		rows := doc.Sections[len(doc.Sections)-1].Rows
+		if rows[1].Cells[3].Text != model.FormatMoney(received) || rows[2].Cells[3].Text != model.FormatMoney(due) {
+			t.Fatalf("incorrect PDF/HTML totals: %+v", rows)
+		}
+		csv := get("/export.csv?kind=charges&object=1&scope=water&from=" + month + "&to=" + month)
+		if !strings.Contains(csv, ";"+model.FormatValue(charged)+";"+model.FormatValue(received)+";"+model.FormatValue(due)) {
+			t.Fatal(csv)
+		}
+	}
+	check(120, 100, 20)
+	backup, err := st.Backup(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Body = "Другой шаблон {сумма}"
+	if err := st.SaveBillingSettings(1, cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+	edit("80")
+	// A repeated notification that the invoice is paid must leave the credit intact.
+	if err := st.SetBillingPaid(1, month, true); err != nil {
+		t.Fatal(err)
+	}
+	check(80, 100, -20)
+	if pdf := get("/pdf?kind=charges&object=1&scope=water&from=" + month + "&to=" + month); !strings.HasPrefix(pdf, "%PDF") {
+		t.Fatal("invalid charges PDF")
+	}
+	if mail := get(path); !strings.Contains(mail, "начислено 80,00 ₽.") {
+		t.Fatal("issued template was not preserved")
+	}
+	if page := get("/?object=1&m=" + month); !strings.Contains(page, "Переплата 20,00 ₽.") {
+		t.Fatal("credit missing")
+	}
+	if _, err := st.RestoreFrom(backup.Path, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	check(120, 100, 20)
+	if err := st.SetBillingPaid(1, month, true); err != nil {
+		t.Fatal(err)
+	}
+	check(120, 120, 0)
 }

@@ -25,8 +25,9 @@ var templatesFS embed.FS
 var assetsFS embed.FS
 
 var pageNames = []string{
+	"readings_print",
 	"home_empty", "entry", "journal", "preview",
-	"objects", "object_form", "object_delete", "meter_form", "settings", "error",
+	"objects", "object_form", "object_delete", "meter_form", "settings", "error", "billing_setup", "billing_month", "billing_edit",
 }
 
 // Server — веб-приложение.
@@ -65,7 +66,6 @@ func New(st *store.Store, loc *time.Location, version string, font []byte, backu
 			"templates/layout.html",
 			"templates/partials.html",
 			"templates/document.html",
-			"templates/moneygrid.html",
 			"templates/meter_fields.html",
 			"templates/"+name+".html",
 		)
@@ -107,15 +107,16 @@ type Base struct {
 // Handler собирает маршруты и middleware.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	s.billingRoutes(mux)
 
 	mux.HandleFunc("GET /", s.handleIndex)
 	mux.HandleFunc("GET /o/{id}", s.handleEntry)
 	mux.HandleFunc("POST /o/{id}/readings", s.handleSaveReadings)
 	mux.HandleFunc("POST /o/{id}/save", s.handleAutoSave)
-	mux.HandleFunc("POST /o/{id}/money", s.handlePatchMoney)
 	mux.HandleFunc("POST /o/{id}/clear", s.handleClearMonth)
 
 	mux.HandleFunc("GET /journal", s.handleJournal)
+	mux.HandleFunc("GET /journal/print", s.handleReadingsPrint)
 
 	mux.HandleFunc("GET /reports", s.handleReportsForm)
 
@@ -148,6 +149,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /settings/restore/{name}", s.handleRestoreBackup)
 	mux.HandleFunc("GET /export.csv", s.handleExportCSV)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
 	mux.Handle("GET /assets/", cacheMW(s.assets))
 
@@ -221,17 +223,18 @@ func flashFor(r *http.Request) string {
 
 func templateFuncs() template.FuncMap {
 	return template.FuncMap{
-		"fmtVal":     model.FormatValue,
-		"fmtOffset":  model.FormatSigned,
-		"fmtInput":   model.FormatInput,
-		"money":      model.FormatMoney,
-		"dateTimeRu": model.FormatDateTimeRu,
-		"period":     func(p model.Period) string { return p.Label() },
-		"short":      func(p model.Period) string { return p.ShortLabel() },
-		"accusative": func(p model.Period) string { return p.Accusative() },
-		"add":        func(a, b int) int { return a + b },
-		"sub":        func(a, b int) int { return a - b },
-		"plural":     model.PluralRu,
+		"fmtVal":          model.FormatValue,
+		"fmtOffset":       model.FormatSigned,
+		"fmtInput":        model.FormatInput,
+		"money":           model.FormatMoney,
+		"dateTimeRu":      model.FormatDateTimeRu,
+		"backupTimestamp": backupTimestamp,
+		"period":          func(p model.Period) string { return p.Label() },
+		"short":           func(p model.Period) string { return p.ShortLabel() },
+		"accusative":      func(p model.Period) string { return p.Accusative() },
+		"add":             func(a, b int) int { return a + b },
+		"sub":             func(a, b int) int { return a - b },
+		"plural":          model.PluralRu,
 		"pct": func(a, b int) int {
 			if b <= 0 {
 				return 0

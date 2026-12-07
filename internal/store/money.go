@@ -29,7 +29,6 @@ func (s *Store) MoneyForMonth(objectID int64, period string) (map[model.Account]
 		}
 		m.PaidFlag = paidFlag != 0
 		m.AdvancePaid = advancePaid != 0
-		m.AdvancePaid = advancePaid != 0
 		m.UpdatedAt = parseTime(updated)
 		out[m.Account] = m
 	}
@@ -82,6 +81,7 @@ func (s *Store) MoneyGridIn(objectID int64, from, to model.Period) (map[string]m
 	}
 	return out, rows.Err()
 }
+
 // MoneyForAccountsIn суммирует начисления по набору счетов за период:
 // месяц → запись. Позиция считается оплаченной, только если оплачены все
 // счета набора, у которых она есть — так же, как в документах.
@@ -160,6 +160,7 @@ func (s *Store) MoneyForAccountsIn(objectID int64, accounts []model.Account, fro
 	}
 	return out, nil
 }
+
 // SaveMoney сохраняет счета, авансы и отметки об оплате за месяц.
 // Частичное обновление: сохраняются только переданные счета, остальные не трогаются.
 func (s *Store) SaveMoney(items []model.Money, period string) error {

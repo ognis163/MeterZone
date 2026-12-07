@@ -24,14 +24,11 @@ func (s *Server) objectReadingsCSV(w http.ResponseWriter, obj model.Object, rows
 	cw.Comma = ';'
 	cw.Write([]string{"Объект", "Адрес", "Собственник", "Прибор", "Заводской номер",
 		"Ресурс", "Период", "Показания", "Расход"})
-	last := map[string]float64{}
 	for _, e := range rows {
-		key := e.Meter + "|" + e.Serial + "|" + e.Resource
 		cons := ""
-		if prev, ok := last[key]; ok && e.Value >= prev {
-			cons = model.FormatValue(model.Round3(e.Value - prev))
+		if e.Previous != nil && e.Value >= *e.Previous {
+			cons = model.FormatValue(model.Round3(e.Value - *e.Previous))
 		}
-		last[key] = e.Value
 		cw.Write([]string{
 			e.Object, e.Address, e.Owner, e.Meter, e.Serial,
 			model.Resource(e.Resource).Label(), e.Period,

@@ -29,7 +29,7 @@ func (s *Server) NotifyBackup(path string) {
 		log.Printf("копия на почту: %v", err)
 		return
 	}
-	name := filepath.Base(path)
+	name := backupExportName(filepath.Base(path))
 	now := time.Now().In(s.Loc)
 	subject := "MeterZone: резервная копия " + now.Format("02.01.2006 15:04")
 	body := "Во вложении резервная копия базы MeterZone от " + now.Format("02.01.2006 15:04") + "."

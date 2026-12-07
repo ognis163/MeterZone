@@ -1,6 +1,11 @@
 package store
 
 import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"indextro/internal/model"
+	"indextro/internal/report"
 	"os"
 	"strings"
 	"time"
@@ -8,32 +13,80 @@ import (
 
 // ReadingInput — значение для пакетного сохранения.
 type ReadingInput struct {
-	MeterID int64
-	Value   float64
-	Note    string
+	MeterID  int64
+	Value    float64
+	Expected *string
+	Delete   bool
+	Note     string
 }
 
-// SaveReadings сохраняет набор показаний одной транзакцией.
+var ErrStaleReading = errors.New("показание уже изменилось. Обновите страницу и проверьте новое значение")
+var ErrReadingRange = errors.New("значение выходит за пределы соседних показаний")
+
 func (s *Store) SaveReadings(inputs []ReadingInput, period string) error {
-	if len(inputs) == 0 {
-		return nil
+	_, err := s.ApplyReadings(inputs, period)
+	return err
+}
+
+// ApplyReadings проверяет исходную версию и соседние значения в транзакции записи.
+func (s *Store) ApplyReadings(inputs []ReadingInput, period string) (string, error) {
+	p, err := model.ParsePeriod(period)
+	if err != nil {
+		return "", err
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer tx.Rollback()
-	now := time.Now().In(s.loc).Format(time.RFC3339)
+	revision := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, in := range inputs {
-		if _, err := tx.Exec(`INSERT INTO readings (meter_id, period, value, note, updated_at)
-			VALUES (?, ?, ?, ?, ?)
-			ON CONFLICT(meter_id, period) DO UPDATE SET
-				value = excluded.value, note = excluded.note, updated_at = excluded.updated_at`,
-			in.MeterID, period, in.Value, in.Note, now); err != nil {
-			return err
+		if in.Expected != nil {
+			var actual string
+			err = tx.QueryRow(`SELECT updated_at FROM readings WHERE meter_id=? AND period=?`, in.MeterID, period).Scan(&actual)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return "", err
+			}
+			if *in.Expected != actual {
+				return "", ErrStaleReading
+			}
+		}
+		if in.Delete {
+			if _, err = tx.Exec(`DELETE FROM readings WHERE meter_id=? AND period=?`, in.MeterID, period); err != nil {
+				return "", err
+			}
+			continue
+		}
+		m, err := scanMeter(tx.QueryRow(meterSelect+" WHERE id=?", in.MeterID))
+		if err != nil {
+			return "", err
+		}
+		var before, after sql.NullFloat64
+		var beforeMonth, afterMonth sql.NullString
+		err = tx.QueryRow(`SELECT (SELECT value FROM readings WHERE meter_id=?1 AND period<?2 ORDER BY period DESC LIMIT 1),
+		(SELECT max(period) FROM readings WHERE meter_id=?1 AND period<?2),
+		(SELECT value FROM readings WHERE meter_id=?1 AND period>?2 ORDER BY period LIMIT 1),
+		(SELECT min(period) FROM readings WHERE meter_id=?1 AND period>?2)`, in.MeterID, period).Scan(&before, &beforeMonth, &after, &afterMonth)
+		if err != nil {
+			return "", err
+		}
+		series := map[string]float64{}
+		if before.Valid {
+			series[beforeMonth.String] = before.Float64
+		}
+		base, _, hasBase := report.PrevReadingBase(m, series, p)
+		if hasBase && in.Value < base {
+			return "", fmt.Errorf("%w: меньше предыдущего", ErrReadingRange)
+		}
+		if after.Valid && in.Value > after.Float64 && !(period < m.ReplacedAt && afterMonth.String >= m.ReplacedAt) {
+			return "", fmt.Errorf("%w: больше следующего", ErrReadingRange)
+		}
+		_, err = tx.Exec(`INSERT INTO readings(meter_id,period,value,note,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(meter_id,period) DO UPDATE SET value=excluded.value,note=excluded.note,updated_at=excluded.updated_at`, in.MeterID, period, in.Value, in.Note, revision)
+		if err != nil {
+			return "", err
 		}
 	}
-	return tx.Commit()
+	return revision, tx.Commit()
 }
 
 // DeleteMonth удаляет все показания объекта за месяц.
@@ -84,6 +137,8 @@ type ExportRow struct {
 	Resource string
 	Period   string
 	Value    float64
+	IsSub    bool
+	Previous *float64
 }
 
 // AllReadingsForExport возвращает все показания с расшифровкой.
@@ -108,7 +163,10 @@ func (s *Store) exportReadings(objectID int64) ([]ExportRow, error) {
 
 func (s *Store) exportReadingsPeriod(objectID int64, from, to string) ([]ExportRow, error) {
 	query := `SELECT o.name, o.address, o.owner, m.label, m.serial, m.resource,
-		r.period, r.value
+		r.period, r.value, m.parent_id <> 0, CASE WHEN m.previous_serial<>'' AND m.serial<>'' AND lower(m.previous_serial)<>lower(m.serial) AND m.replaced_at<>'' AND r.period>=m.replaced_at THEN
+		COALESCE((SELECT value FROM readings earlier WHERE earlier.meter_id=m.id AND earlier.period<r.period AND earlier.period>=m.replaced_at ORDER BY earlier.period DESC LIMIT 1),m.start_value)
+		ELSE COALESCE((SELECT value FROM readings earlier WHERE earlier.meter_id=m.id AND earlier.period<r.period ORDER BY earlier.period DESC LIMIT 1),
+		CASE WHEN m.start_value>0 OR m.replaces_id IS NOT NULL THEN m.start_value END) END
 		FROM readings r
 		JOIN meters m ON m.id = r.meter_id
 		JOIN objects o ON o.id = m.object_id`
@@ -139,7 +197,7 @@ func (s *Store) exportReadingsPeriod(objectID int64, from, to string) ([]ExportR
 	for rows.Next() {
 		var e ExportRow
 		if err := rows.Scan(&e.Object, &e.Address, &e.Owner, &e.Meter, &e.Serial,
-			&e.Resource, &e.Period, &e.Value); err != nil {
+			&e.Resource, &e.Period, &e.Value, &e.IsSub, &e.Previous); err != nil {
 			return nil, err
 		}
 		out = append(out, e)

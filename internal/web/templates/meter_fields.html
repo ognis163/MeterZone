@@ -1,41 +1,52 @@
+{{define "replacement_field"}}
+<div class="field span-2">
+  <label for="replaces_id">Какой архивный прибор заменяет</label>
+  <select id="replaces_id" name="replaces_id">
+    <option value="0">Без замены</option>
+    {{range .ReplacementMeters}}{{if .Archived}}<option value="{{.ID}}" data-resource="{{.Resource}}" data-successor="{{.ReplacedByID}}" {{if eq .ID $.Meter.ReplacesID}}selected{{end}}>{{.Title}} · {{.LabelShort}} (№ записи {{.ID}})</option>{{end}}{{end}}
+  </select>
+  <p class="hint">Для замены запишите последние показания старого прибора и перенесите его в архив. У нового укажите собственные марку, номер и начальные показания.</p>
+</div>
+{{end}}
 {{define "meter_fields"}}
 <input type="hidden" name="object_id" value="{{.Object.ID}}">
 
 <div class="form-grid">
   <div class="field">
-    <label>Ресурс</label>
-    <select name="resource" required>
+    <label for="inline-resource">Ресурс</label>
+    <select id="inline-resource" name="resource" required>
       {{range .Resources}}
       <option value="{{.}}" {{if eq . $.Meter.Resource}}selected{{end}}>{{.Label}}</option>
       {{end}}
     </select>
   </div>
   <div class="field">
-    <label>Место установки</label>
-    <input type="text" name="label" value="{{.Meter.Label}}" maxlength="80"
+    <label for="inline-label">Место установки</label>
+    <input id="inline-label" type="text" name="label" value="{{.Meter.Label}}" maxlength="80"
            placeholder="Кухня, подвал, щиток" autocomplete="off">
   </div>
   <div class="field">
-    <label>Марка</label>
-    <input type="text" name="brand" value="{{.Meter.Brand}}" maxlength="80" autocomplete="off"
+    <label for="inline-brand">Марка</label>
+    <input id="inline-brand" type="text" name="brand" value="{{.Meter.Brand}}" maxlength="80" autocomplete="off"
            placeholder="Например, СВК-15">
   </div>
   <div class="field">
-    <label>Заводской номер</label>
-    <input type="text" name="serial" value="{{.Meter.Serial}}" maxlength="60" autocomplete="off">
-    <p class="hint">Смена номера — замена счётчика: в этом и следующем месяце можно указать показания меньше предыдущих.</p>
+    <label for="inline-serial">Заводской номер</label>
+    <input id="inline-serial" type="text" name="serial" value="{{.Meter.Serial}}" maxlength="60" autocomplete="off">
+    
   </div>
   <div class="field">
-    <label>Начальные показания</label>
-    <input type="text" name="start_value" value="{{fmtInput .Meter.StartValue}}"
+    <label for="inline-start_value">Начальные показания</label>
+    <input id="inline-start_value" type="text" name="start_value" value="{{fmtInput .Meter.StartValue}}"
            inputmode="decimal" autocomplete="off" placeholder="0">
   </div>
   <div class="field">
-    <label>Дата установки</label>
-    <input type="text" name="installed_on" value="{{.Meter.InstalledOn}}"
+    <label for="inline-installed_on">Дата установки</label>
+    <input id="inline-installed_on" type="text" name="installed_on" value="{{.Meter.InstalledOn}}"
            placeholder="ГГГГ-ММ-ДД" inputmode="numeric" autocomplete="off">
   </div>
-  <div class="dup-block span-2" data-dup-block>
+  {{template "replacement_field" .}}
+    <div class="dup-block span-2" data-dup-block>
     <div class="form-divider">
       <h3>Дублирующий счётчик</h3>
       <span>только для электроэнергии</span>
@@ -43,8 +54,8 @@
 
     <div class="form-grid">
       <div class="field span-2">
-        <label>Расчётный счётчик</label>
-        <select name="parent_id" data-dup-select>
+        <label for="inline-parent_id">Расчётный счётчик</label>
+        <select id="inline-parent_id" name="parent_id" data-dup-select>
           <option value="0">Нет — самостоятельный прибор</option>
           {{range .ParentOptions}}
           <option value="{{.ID}}" {{if eq .ID $.Meter.ParentID}}selected{{end}}>
@@ -59,13 +70,13 @@
     <div class="dup-reads" data-dup-reads {{if not .Meter.ParentID}}hidden{{end}}>
       <div class="form-grid">
         <div class="field">
-          <label>Показания расчётного</label>
-          <input type="text" name="read_ref" value="{{fmtInput .RefReading}}" inputmode="decimal"
+          <label for="inline-read_ref">Показания расчётного</label>
+          <input id="inline-read_ref" type="text" name="read_ref" value="{{fmtInput .RefReading}}" inputmode="decimal"
                  autocomplete="off" placeholder="например 12 780,0" data-dup-ref>
         </div>
         <div class="field">
-          <label>Показания дублирующего</label>
-          <input type="text" name="read_dup" value="{{fmtInput .DupReading}}" inputmode="decimal"
+          <label for="inline-read_dup">Показания дублирующего</label>
+          <input id="inline-read_dup" type="text" name="read_dup" value="{{fmtInput .DupReading}}" inputmode="decimal"
                  autocomplete="off" placeholder="например 12 810,0" data-dup-dup>
         </div>
       </div>
@@ -75,18 +86,10 @@
       <p class="hint">Спишите оба счётчика: разница посчитается сама. В отчёт энергосбыта уходит только расчётный.</p>
     </div>
   </div>
-  <div class="field">
-    <label>Финансовый учёт</label>
-    <select name="finance_mode">
-      <option value="none" {{if eq .Meter.FinanceModeValue "none"}}selected{{end}}>Не вести</option>
-      <option value="advance" {{if eq .Meter.FinanceModeValue "advance"}}selected{{end}}>Только аванс</option>
-      <option value="bill" {{if eq .Meter.FinanceModeValue "bill"}}selected{{end}}>Только счёт</option>
-      <option value="both" {{if eq .Meter.FinanceModeValue "both"}}selected{{end}}>Аванс и счёт</option>
-    </select>
-  </div>
+  
   <div class="field field-short">
-    <label>Порядок</label>
-    <input type="number" name="sort" value="{{.Meter.Sort}}" min="0" max="999" inputmode="numeric">
+    <label for="inline-sort">Порядок</label>
+    <input id="inline-sort" type="number" name="sort" value="{{.Meter.Sort}}" min="0" max="999" inputmode="numeric">
   </div>
 </div>
 {{end}}

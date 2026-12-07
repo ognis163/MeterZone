@@ -1,6 +1,7 @@
 package web
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -61,123 +62,6 @@ func (s *Server) loadObjectData(id int64) (report.ObjectData, error) {
 
 func (s *Server) flash(r *http.Request) string { return flashFor(r) }
 
-// ---------------------------------------------------------------- деньги
-
-type moneyRowView struct {
-	Account     string
-	Label       string
-	IsEnergy    bool
-	IsCold      bool
-	IsHot       bool
-	ChargedText string
-	AdvanceText string
-	PaidText    string
-	DebtText    string
-	StatusText  string
-	ChargedRaw  float64
-	AdvanceRaw  float64
-	PaidRaw     float64
-	Debt        float64
-	Paid        bool
-	AdvancePaid bool
-	ShowAdvance bool
-	ShowBill    bool
-}
-
-// formatMoneyInput скрывает ноль: в поле ввода он не нужен.
-func formatMoneyInput(v float64) string {
-	if v == 0 {
-		return ""
-	}
-	return model.FormatValue(model.Round2(v))
-}
-
-func moneyStatus(m model.Money) string {
-	if m.PaidFlag {
-		return "Счёт оплачен"
-	}
-	if debt := m.Debt(); debt > 0 {
-		return "Долг " + model.FormatMoney(debt)
-	}
-	return "Не оплачено"
-}
-
-func moneyRowViewFor(acc model.Account, m model.Money, chargedText, advanceText string) moneyRowView {
-	if chargedText == "" {
-		chargedText = formatMoneyInput(m.Charged)
-	}
-	if advanceText == "" {
-		advanceText = formatMoneyInput(m.Advance())
-	}
-	return moneyRowView{
-		Account:     string(acc),
-		Label:       acc.Label(),
-		IsEnergy:    acc == model.AccountEnergy,
-		IsCold:      acc == model.AccountWaterCold || acc == model.AccountWater,
-		IsHot:       acc == model.AccountWaterHot,
-		ChargedText: chargedText,
-		AdvanceText: advanceText,
-		PaidText:    model.FormatMoney(m.Paid),
-		DebtText:    model.FormatMoney(m.Debt()),
-		StatusText:  moneyStatus(m),
-		ChargedRaw:  m.Charged,
-		AdvanceRaw:  m.Advance(),
-		PaidRaw:     m.Paid,
-		Debt:        m.Debt(),
-		Paid:        m.PaidFlag,
-		AdvancePaid: m.AdvancePaid,
-		ShowAdvance: true,
-		ShowBill:    true,
-	}
-}
-
-func moneyRowsWithInput(charged, advance map[model.Account]string,
-	paidFlags, advancePaidFlags map[model.Account]bool,
-	storeMap map[model.Account]model.Money) []moneyRowView {
-	out := make([]moneyRowView, 0, 3)
-	for _, acc := range model.AccountOrder {
-		m := storeMap[acc]
-		cText, aText := "", ""
-		cVal := m.Charged
-		if v, ok := charged[acc]; ok {
-			cText = v
-			if n, err := parseMoney(v); err == nil {
-				cVal = model.Round2(n)
-			}
-		}
-		aVal := m.Advance()
-		if v, ok := advance[acc]; ok {
-			aText = v
-			if n, err := parseMoney(v); err == nil {
-				aVal = model.Round2(n)
-			}
-		}
-		billPaid, ok := paidFlags[acc]
-		if !ok {
-			billPaid = m.PaidFlag
-		}
-		advPaid, ok := advancePaidFlags[acc]
-		if !ok {
-			advPaid = m.AdvancePaid
-		}
-		m.Charged = cVal
-		m.AdvanceSum = aVal
-		m.AdvancePaid = advPaid
-		m.PaidFlag = billPaid
-		m.Paid = 0
-		if advPaid {
-			m.Paid += aVal
-		}
-		if billPaid {
-			m.Paid += cVal
-		}
-		out = append(out, moneyRowViewFor(acc, m, cText, aText))
-	}
-	return out
-}
-
-// ---------------------------------------------------------------- строки начислений
-
 // ---------------------------------------------------------------- главная
 
 type objectCardView struct {
@@ -188,7 +72,6 @@ type objectCardView struct {
 	EntryHref string
 	Debt      float64
 	DebtText  string
-	HasDebt   bool
 }
 
 type indexSummary struct {
@@ -199,7 +82,6 @@ type indexSummary struct {
 	Water     float64
 	Energy    float64
 	Debt      float64
-	HasDebt   bool
 	HasData   bool
 }
 
@@ -233,7 +115,11 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	period := s.periodContext(r)
 	rememberPeriod(w, period)
-	data := s.buildEntryData(r, obj, period, nil, nil, nil, nil, nil, "")
+	data, err := s.buildEntryData(r, obj, period, nil, "")
+	if err != nil {
+		s.fail(w, 500, "Ошибка", "Не удалось прочитать историю показаний.")
+		return
+	}
 	s.withObjectContext(w, r, &data.Base, obj.ID, "/")
 	data.Flash = s.flash(r)
 	s.render(w, http.StatusOK, "entry", data)
@@ -242,6 +128,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------- ввод показаний
 
 type entryMeterView struct {
+	Revision    string
 	Meter       model.Meter
 	Prev        float64
 	PrevText    string
@@ -284,21 +171,20 @@ type entryGroupView struct {
 }
 
 type entryPageData struct {
+	BillingEnabled bool
+	BillingStatus  store.BillingStatus
 	Base
 	Object      model.Object
 	Period      model.Period
 	PrevHref    string
 	NextHref    string
 	Sections    []entrySectionView
-	Money       []moneyRowView
 	Filled      int
 	Total       int
 	HasMeters   bool
 	IsFuture    bool
 	WaterTotal  float64
 	EnergyTotal float64
-	DebtTotal   float64
-	HasDebt     bool
 	PeriodNav   periodRibbonNav
 
 	EmailWater  string
@@ -308,27 +194,16 @@ type entryPageData struct {
 	HasWater    bool
 	HasEnergy   bool
 
-	FinanceAny        bool
-	FinanceWaterCold  bool
-	FinanceWaterHot   bool
-	FinanceEnergy     bool
-	ShowAdvanceCold   bool
-	ShowBillCold      bool
-	ShowAdvanceHot    bool
-	ShowBillHot       bool
-	ShowAdvanceEnergy bool
-	ShowBillEnergy    bool
-
-	// FinanceTable — начисления за выбранный месяц в стиле журнала.
-	FinanceTable []financeRowView
-	MonthLabel   string
+	MonthLabel string
 }
 
 func (s *Server) buildEntryData(r *http.Request, obj model.Object, period model.Period,
-	submitted map[int64]string, charged, advance map[model.Account]string,
-	paidFlags, advancePaidFlags map[model.Account]bool, errMsg string) entryPageData {
+	submitted map[int64]string, errMsg string) (entryPageData, error) {
 
-	meters, _ := s.Store.Meters(obj.ID, false)
+	meters, err := s.Store.Meters(obj.ID, false)
+	if err != nil {
+		return entryPageData{}, err
+	}
 	meters = report.OrderedMeters(meters)
 	hasWater, hasEnergy := false, false
 	for _, m := range meters {
@@ -338,32 +213,41 @@ func (s *Server) buildEntryData(r *http.Request, obj model.Object, period model.
 			hasEnergy = true
 		}
 	}
-	readings, _ := s.Store.ReadingsForObject(obj.ID)
+	readings, err := s.Store.ReadingsForObject(obj.ID)
+	if err != nil {
+		return entryPageData{}, err
+	}
 
+	current, err := s.Store.ReadingsForMonth(obj.ID, period.String())
+	if err != nil {
+		return entryPageData{}, err
+	}
 	views := make(map[int64]*entryMeterView, len(meters))
 	children := map[int64][]int64{}
 	for _, m := range meters {
 		series := readings[m.ID]
 		prev, _, hasPrev := report.PrevReadingBase(m, series, period)
-		val, hasCurr := series[period.String()]
+		record, hasCurr := current[m.ID]
+		val := record.Value
 		currText := ""
 		if hasCurr {
-			currText = model.FormatInput(val)
+			currText = strings.ReplaceAll(strconv.FormatFloat(val, 'f', -1, 64), ".", ",")
 		}
 		if v, ok := submitted[m.ID]; ok {
 			currText = v
 		}
-		v := &entryMeterView{
+		v := &entryMeterView{Revision: record.Revision,
 			Meter:    m,
 			Prev:     prev,
 			PrevText: "—",
-			PrevRaw:  strconv.FormatFloat(prev, 'f', -1, 64),
+			PrevRaw:  "",
 			CurrText: currText,
 			HasPrev:  hasPrev,
 			HasCurr:  hasCurr,
 			IsSub:    m.IsSub(),
 		}
 		if hasPrev {
+			v.PrevRaw = strconv.FormatFloat(prev, 'f', -1, 64)
 			v.PrevText = model.FormatValue(prev)
 		}
 		if strings.TrimSpace(currText) != "" {
@@ -373,10 +257,6 @@ func (s *Server) buildEntryData(r *http.Request, obj model.Object, period model.
 					if parsed >= prev {
 						v.Diff = model.Round3(parsed - prev)
 						v.HasDiff = true
-					} else if report.MeterResetAllows(m, period) {
-						// Счётчик заменили: отсчёт идёт от начального значения.
-						v.Diff = model.Round3(parsed - m.StartValue)
-						v.HasDiff = v.Diff >= 0
 					} else {
 						v.Invalid = true
 					}
@@ -481,58 +361,6 @@ func (s *Server) buildEntryData(r *http.Request, obj model.Object, period model.
 		}
 	}
 
-	var money []moneyRowView
-	var debt float64
-	financeCold, financeHot, financeEnergy := false, false, false
-	financeColdAdvance, financeColdBill := false, false
-	financeHotAdvance, financeHotBill := false, false
-	financeEnergyAdvance, financeEnergyBill := false, false
-	for _, m := range meters {
-		mode := m.FinanceModeValue()
-		if mode == model.FinanceNone {
-			continue
-		}
-		switch m.Resource {
-		case model.WaterCold:
-			financeCold = true
-			financeColdAdvance = financeColdAdvance || m.ShowAdvance()
-			financeColdBill = financeColdBill || m.ShowBill()
-		case model.WaterHot:
-			financeHot = true
-			financeHotAdvance = financeHotAdvance || m.ShowAdvance()
-			financeHotBill = financeHotBill || m.ShowBill()
-		case model.Energy:
-			financeEnergy = true
-			financeEnergyAdvance = financeEnergyAdvance || m.ShowAdvance()
-			financeEnergyBill = financeEnergyBill || m.ShowBill()
-		}
-	}
-	financeAny := financeCold || financeHot || financeEnergy
-	if financeAny {
-		moneyMap, _ := s.Store.MoneyForMonth(obj.ID, period.String())
-		for _, row := range moneyRowsWithInput(charged, advance, paidFlags, advancePaidFlags, moneyMap) {
-			acc := model.Account(row.Account)
-			if (acc == model.AccountWaterCold || acc == model.AccountWater) && financeCold ||
-				acc == model.AccountWaterHot && financeHot ||
-				acc == model.AccountEnergy && financeEnergy {
-				switch acc {
-				case model.AccountWaterCold, model.AccountWater:
-					row.ShowAdvance, row.ShowBill = financeColdAdvance, financeColdBill
-				case model.AccountWaterHot:
-					row.ShowAdvance, row.ShowBill = financeHotAdvance, financeHotBill
-				case model.AccountEnergy:
-					row.ShowAdvance, row.ShowBill = financeEnergyAdvance, financeEnergyBill
-				}
-				money = append(money, row)
-				debt += row.Debt
-			}
-		}
-	}
-
-	monthRows := make([]financeRowView, 0, len(money))
-	for _, row := range money {
-		monthRows = append(monthRows, financeRowFrom(row))
-	}
 	today := model.PeriodOf(time.Now().In(s.Loc))
 	nav := buildPeriodRibbon(period, today, func(p model.Period) string {
 		return fmt.Sprintf("/?object=%d&m=%s", obj.ID, p.String())
@@ -542,42 +370,28 @@ func (s *Server) buildEntryData(r *http.Request, obj model.Object, period model.
 	base.Error = errMsg
 	// Статус автосохранения живёт в шапке, рядом с названием приложения.
 	base.SaveStatus = true
-	return entryPageData{
-		Base:              base,
-		Object:            obj,
-		Period:            period,
-		PrevHref:          fmt.Sprintf("/?object=%d&m=%s", obj.ID, period.Prev().String()),
-		NextHref:          fmt.Sprintf("/?object=%d&m=%s", obj.ID, period.Next().String()),
-		Sections:          sections,
-		Money:             money,
-		Filled:            filled,
-		Total:             total,
-		HasMeters:         total > 0,
-		IsFuture:          period.After(today),
-		WaterTotal:        water,
-		EnergyTotal:       energy,
-		FinanceAny:        financeAny,
-		FinanceWaterCold:  financeCold,
-		FinanceWaterHot:   financeHot,
-		FinanceEnergy:     financeEnergy,
-		ShowAdvanceCold:   financeColdAdvance,
-		ShowBillCold:      financeColdBill,
-		ShowAdvanceHot:    financeHotAdvance,
-		ShowBillHot:       financeHotBill,
-		ShowAdvanceEnergy: financeEnergyAdvance,
-		ShowBillEnergy:    financeEnergyBill,
-		FinanceTable:      monthRows,
-		MonthLabel:        period.Accusative() + " г.",
-		DebtTotal:         model.Round2(debt),
-		HasDebt:           debt != 0,
-		PeriodNav:         nav,
-		EmailWater:        obj.EmailWater,
-		EmailEnergy:       obj.EmailEnergy,
-		EmailTo:           reportEmail(obj, "water"),
-		SMTPReady:         s.loadSMTP().config().Validate() == nil,
-		HasWater:          hasWater,
-		HasEnergy:         hasEnergy,
-	}
+	return entryPageData{BillingEnabled: s.Store.BillingEnabled(obj.ID), BillingStatus: s.Store.BillingStatus(obj.ID, period.String()),
+		Base:        base,
+		Object:      obj,
+		Period:      period,
+		PrevHref:    fmt.Sprintf("/?object=%d&m=%s", obj.ID, period.Prev().String()),
+		NextHref:    fmt.Sprintf("/?object=%d&m=%s", obj.ID, period.Next().String()),
+		Sections:    sections,
+		Filled:      filled,
+		Total:       total,
+		HasMeters:   total > 0,
+		IsFuture:    period.After(today),
+		WaterTotal:  water,
+		EnergyTotal: energy,
+		MonthLabel:  period.Accusative() + " г.",
+		PeriodNav:   nav,
+		EmailWater:  obj.EmailWater,
+		EmailEnergy: obj.EmailEnergy,
+		EmailTo:     reportEmail(obj, "water"),
+		SMTPReady:   s.loadSMTP().config().Validate() == nil,
+		HasWater:    hasWater,
+		HasEnergy:   hasEnergy,
+	}, nil
 }
 
 func (s *Server) handleEntry(w http.ResponseWriter, r *http.Request) {
@@ -612,14 +426,17 @@ func (s *Server) handleSaveReadings(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "Ошибка", "Не удалось прочитать форму.")
 		return
 	}
-	period := s.periodParam(r, "m", model.PeriodOf(time.Now().In(s.Loc)))
+	period, err := model.ParsePeriod(r.URL.Query().Get("m"))
+	if err != nil {
+		s.fail(w, 400, "Некорректный месяц", "Укажите месяц в формате ГГГГ-ММ.")
+		return
+	}
 
 	meters, err := s.Store.Meters(id, false)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "Ошибка", "Не удалось прочитать приборы.")
 		return
 	}
-	readings, _ := s.Store.ReadingsForObject(id)
 	submitted := map[int64]string{}
 	var inputs []store.ReadingInput
 	var problems []string
@@ -635,106 +452,31 @@ func (s *Server) handleSaveReadings(w http.ResponseWriter, r *http.Request) {
 			problems = append(problems, fmt.Sprintf("%s: %v", m.Title(), err))
 			continue
 		}
-		prev, _, hasPrev := report.PrevReadingBase(m, readings[m.ID], period)
-		reset := report.MeterResetAllows(m, period)
-		if hasPrev && val < prev && !reset {
-			problems = append(problems, fmt.Sprintf("%s: значение %s меньше предыдущего %s",
-				m.Title(), model.FormatValue(val), model.FormatValue(prev)))
-			continue
-		}
-		if next, _, hasNext := report.NextReading(readings[m.ID], period); hasNext && val > next && !reset {
-			problems = append(problems, fmt.Sprintf("%s: значение %s больше следующего %s",
-				m.Title(), model.FormatValue(val), model.FormatValue(next)))
-			continue
-		}
-		inputs = append(inputs, store.ReadingInput{MeterID: m.ID, Value: val})
-	}
-
-	financeCold, financeHot, financeEnergy := false, false, false
-	financeColdAdvance, financeColdBill := false, false
-	financeHotAdvance, financeHotBill := false, false
-	financeEnergyAdvance, financeEnergyBill := false, false
-	for _, m := range meters {
-		mode := m.FinanceModeValue()
-		if mode == model.FinanceNone {
-			continue
-		}
-		switch m.Resource {
-		case model.WaterCold:
-			financeCold = true
-			financeColdAdvance = financeColdAdvance || m.ShowAdvance()
-			financeColdBill = financeColdBill || m.ShowBill()
-		case model.WaterHot:
-			financeHot = true
-			financeHotAdvance = financeHotAdvance || m.ShowAdvance()
-			financeHotBill = financeHotBill || m.ShowBill()
-		case model.Energy:
-			financeEnergy = true
-			financeEnergyAdvance = financeEnergyAdvance || m.ShowAdvance()
-			financeEnergyBill = financeEnergyBill || m.ShowBill()
-		}
-	}
-	financeAny := financeCold || financeHot || financeEnergy
-
-	charged := map[model.Account]string{}
-	advance := map[model.Account]string{}
-	paidFlags := map[model.Account]bool{}
-	advancePaidFlags := map[model.Account]bool{}
-	var moneyItems []model.Money
-	for _, acc := range model.AccountOrder {
-		enabled := acc == model.AccountEnergy && financeEnergy ||
-			(acc == model.AccountWaterCold || acc == model.AccountWater) && financeCold ||
-			acc == model.AccountWaterHot && financeHot
-		if !enabled {
-			continue
-		}
-		cRaw := strings.TrimSpace(r.PostFormValue("charged_" + string(acc)))
-		aRaw := strings.TrimSpace(r.PostFormValue("advance_" + string(acc)))
-		charged[acc] = cRaw
-		advance[acc] = aRaw
-		paidFlags[acc] = r.PostFormValue("paid_"+string(acc)) != ""
-		advancePaidFlags[acc] = r.PostFormValue("advance_paid_"+string(acc)) != ""
-
-		c, err := parseMoney(cRaw)
-		if err != nil {
-			problems = append(problems, acc.Short()+": счёт — "+err.Error())
-			continue
-		}
-		a, err := parseMoney(aRaw)
-		if err != nil {
-			problems = append(problems, acc.Short()+": аванс — "+err.Error())
-			continue
-		}
-		paid := 0.0
-		if advancePaidFlags[acc] {
-			paid += a
-		}
-		if paidFlags[acc] {
-			paid += c
-		}
-		moneyItems = append(moneyItems, model.Money{
-			ObjectID: id, Period: period.String(), Account: acc,
-			Charged: model.Round2(c), Paid: model.Round2(paid),
-			AdvanceSum: model.Round2(a), AdvancePaid: advancePaidFlags[acc],
-			PaidFlag: paidFlags[acc],
-		})
+		expected := r.PostFormValue(fmt.Sprintf("rev_%d", m.ID))
+		inputs = append(inputs, store.ReadingInput{MeterID: m.ID, Value: val, Expected: &expected})
 	}
 
 	if len(problems) > 0 {
-		data := s.buildEntryData(r, obj, period, submitted, charged, advance, paidFlags, advancePaidFlags, strings.Join(problems, ". "))
+		data, err := s.buildEntryData(r, obj, period, submitted, strings.Join(problems, ". "))
+		if err != nil {
+			s.fail(w, 500, "Ошибка", "Не удалось прочитать историю показаний.")
+			return
+		}
 		s.withObjectContext(w, r, &data.Base, obj.ID, "/")
 		s.render(w, http.StatusBadRequest, "entry", data)
 		return
 	}
 	if err := s.Store.SaveReadings(inputs, period.String()); err != nil {
-		s.fail(w, http.StatusInternalServerError, "Ошибка", "Не удалось сохранить показания.")
-		return
-	}
-	if financeAny {
-		if err := s.Store.SaveMoney(moneyItems, period.String()); err != nil {
-			s.fail(w, http.StatusInternalServerError, "Ошибка", "Не удалось сохранить начисления.")
+		if errors.Is(err, store.ErrStaleReading) {
+			s.fail(w, 409, "Конфликт записи", err.Error())
 			return
 		}
+		if errors.Is(err, store.ErrReadingRange) {
+			s.fail(w, 400, "Проверьте показания", err.Error())
+			return
+		}
+		s.fail(w, http.StatusInternalServerError, "Ошибка", "Не удалось сохранить показания.")
+		return
 	}
 	s.redirect(w, r, fmt.Sprintf("/?object=%d&m=%s&ok=saved", id, period.String()))
 }
@@ -746,7 +488,11 @@ func (s *Server) handleClearMonth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.ParseForm()
-	period := s.periodParam(r, "m", model.PeriodOf(time.Now().In(s.Loc)))
+	period, err := model.ParsePeriod(r.URL.Query().Get("m"))
+	if err != nil {
+		s.fail(w, 400, "Некорректный месяц", "Укажите месяц в формате ГГГГ-ММ.")
+		return
+	}
 	if _, err := s.Store.DeleteMonth(id, period.String()); err != nil {
 		s.fail(w, http.StatusInternalServerError, "Ошибка", "Не удалось удалить показания.")
 		return
@@ -788,6 +534,8 @@ type journalTotalView struct {
 }
 
 type journalRowView struct {
+	Bill      *store.BillingJournalRow
+	Readings  []report.MonthSection
 	Period    model.Period
 	Label     string
 	Cells     []journalCellView
@@ -797,38 +545,34 @@ type journalRowView struct {
 }
 
 type journalPageData struct {
+	WaterPrintHref, EnergyPrintHref string
+	BillingRows                     []store.BillingJournalRow
+	BillingEnabled, ShowBilling     bool
 	Base
-	Object         model.Object
-	Objects        []model.Object
-	Year           int
-	PrevYear       int
-	NextYear       int
-	Rows           []journalRowView
-	Totals         []journalCellView
-	HasData        bool
-	HasYear        bool
-	Resources      []model.Resource
-	JournalTable   journalTableData
-	MoneyTable     moneyTableView
-	MoneyPaid      string
-	MoneyDue       string
-	MoneyHref      string
-	MoneyAny       bool
-	MoneyEnabled   bool
-	MoneyFromLabel string
-	MoneyToLabel   string
-	SelectedMonth  string
-	From           model.Period
-	To             model.Period
-	FromValue      string
-	ToValue        string
-	FromLabel      string
-	ToLabel        string
-	RangeLabel     string
-	Ranges         []journalRangeView
-	BookTotals     []journalTotalView
-	HasMonths      bool
-	MonthsCount    int
+	Object        model.Object
+	Objects       []model.Object
+	Year          int
+	PrevYear      int
+	NextYear      int
+	Rows          []journalRowView
+	Totals        []journalCellView
+	HasData       bool
+	HasYear       bool
+	Resources     []model.Resource
+	JournalTable  journalTableData
+	MoneyHref     string
+	SelectedMonth string
+	From          model.Period
+	To            model.Period
+	FromValue     string
+	ToValue       string
+	FromLabel     string
+	ToLabel       string
+	RangeLabel    string
+	Ranges        []journalRangeView
+	BookTotals    []journalTotalView
+	HasMonths     bool
+	MonthsCount   int
 
 	Scope           string
 	ScopeAllHref    string
@@ -872,11 +616,8 @@ type journalPageData struct {
 	Pick periodPick
 
 	// Новые таблицы «Итоги» и «Начисления».
-	MonthRows  []journalResRow
-	YearTable  journalYearView
-	MoneyRows  []moneyResRow
-	MoneyTotal moneyResRow
-	MoneyYear  moneyYearView
+	MonthRows []journalResRow
+	YearTable journalYearView
 }
 
 func (s *Server) handleJournal(w http.ResponseWriter, r *http.Request) {
@@ -939,6 +680,17 @@ func (s *Server) handleJournal(w http.ResponseWriter, r *http.Request) {
 	if to.Before(from) {
 		from, to = to, from
 	}
+	if from.MonthDiff(to) > 120 {
+		s.fail(w, 400, "Проверьте период", "Период больше 10 лет.")
+		return
+	}
+	data.BillingRows, err = s.Store.BillingJournal(obj.ID, from, to)
+	if err != nil {
+		s.fail(w, 500, "Ошибка", "Не удалось прочитать журнал счетов и актов.")
+		return
+	}
+	data.BillingEnabled = s.Store.BillingEnabled(obj.ID)
+	data.ShowBilling = data.BillingEnabled || len(data.BillingRows) > 0
 	year := to.Year
 	scope := scopeParam(r)
 	dupOn := r.URL.Query().Get("dup") == "1"
@@ -980,90 +732,43 @@ func (s *Server) handleJournal(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows := make([]journalRowView, 0, 12)
-	totals := map[model.Resource]float64{}
-	hasYear := false
-	monthsCount := 0
+	bills := map[string]*store.BillingJournalRow{}
+	for i := range data.BillingRows {
+		bills[data.BillingRows[i].Month] = &data.BillingRows[i]
+	}
+	superseded := od.SupersededReadings()
 	for p := from; !p.After(to); p = p.Next() {
 		row := journalRowView{
+			Bill:      bills[p.String()],
+			Readings:  report.MonthReport(od, p, scope, time.Now().In(s.Loc)).Sections,
 			Period:    p,
 			Label:     p.Label(),
 			Href:      fmt.Sprintf("/?object=%d&m=%s", obj.ID, p.String()),
 			IsCurrent: p == today,
 		}
-		rowHas := false
 		for _, rsc := range resources {
 			cell := journalCellView{Resource: rsc, Short: rsc.Short(), Unit: rsc.Unit()}
-			var group []model.Meter
-			for _, m := range meters {
-				if m.Resource == rsc {
-					group = append(group, m)
-				}
-			}
 			var reading float64
 			hasReading := false
-			var cons float64
-			hasCons := false
-			for _, m := range group {
-				if v, ok := od.Readings[m.ID][p.String()]; ok {
-					cell.Has = true
-					// Основной прибор показываем как есть; если основных
-					// несколько — суммируем. Дубли не суммируем.
-					if !m.IsSub() {
-						reading = model.Round3(reading + v)
+			for _, section := range row.Readings {
+				for _, item := range section.Rows {
+					if item.Meter.Resource != rsc || !item.HasCurr {
+						continue
+					}
+					data.HasMonths = true
+					if !item.IsSub && !superseded[p.String()][item.Meter.ID] {
+						reading = model.Round3(reading + item.Curr)
 						hasReading = true
 					}
-				}
-				if !!m.IsSub() {
-					continue
-				}
-				if v, ok := od.ConsumptionFor(m, p); ok {
-					cons = model.Round3(cons + v)
-					hasCons = true
 				}
 			}
 			if hasReading {
 				cell.Reading = model.FormatValue(reading)
 			}
-			if hasCons {
-				cell.Consumption = model.FormatValue(cons)
-				totals[rsc] = model.Round3(totals[rsc] + cons)
-			}
-			if cell.Has {
-				rowHas = true
-				hasYear = true
-			}
 			row.Cells = append(row.Cells, cell)
 		}
-		if rowHas {
-			monthsCount++
-		}
-		row.HasAny = rowHas
 		rows = append(rows, row)
 	}
-
-	for _, rsc := range resources {
-		data.Totals = append(data.Totals, journalCellView{
-			Resource:    rsc,
-			Short:       rsc.Short(),
-			Unit:        rsc.Unit(),
-			Consumption: model.FormatValue(totals[rsc]),
-			Has:         true,
-		})
-		data.BookTotals = append(data.BookTotals, journalTotalView{
-			Label:       rsc.Section(),
-			Consumption: model.FormatValue(totals[rsc]),
-			Unit:        rsc.Unit(),
-		})
-	}
-	data.MonthsCount = monthsCount
-	data.HasMonths = monthsCount > 0
-
-	var paid, due float64
-	data.MoneyTable, paid, due = s.buildMoneyTable(obj, from, to, today, scope)
-	data.MoneyPaid = model.FormatMoney(paid)
-	data.MoneyDue = model.FormatMoney(due)
-	data.MoneyAny = len(data.MoneyTable.Months) > 0
-	data.MoneyEnabled = data.MoneyTable.Enabled
 
 	monthsWithData := map[string]bool{}
 	for _, byMonth := range od.Readings {
@@ -1093,21 +798,9 @@ func (s *Server) handleJournal(w http.ResponseWriter, r *http.Request) {
 		return journalHref(obj.ID, p, p, scope, dupOn)
 	})
 	data.SingleMonth = from == to
-	data.MonthRows = buildMonthRows(rows)
-	data.YearTable = buildJournalYear(rows, resources, data.Totals, dupOn)
-	data.MoneyRows, data.MoneyTotal, data.MoneyYear = buildMoneyViews(data.MoneyTable, obj.ID, scope, dupOn)
 	data.MoneyHref = reportPreviewHref(obj.ID, "charges", scope, to, from, to)
 	// Ссылки внутри журнала сохраняют объект, диапазон и фильтр.
-	hrefFor := func(f, t model.Period, sc string) string {
-		q := url.Values{}
-		q.Set("object", strconv.FormatInt(obj.ID, 10))
-		q.Set("from", f.String())
-		q.Set("to", t.String())
-		if sc != "all" {
-			q.Set("scope", sc)
-		}
-		return "/journal?" + q.Encode()
-	}
+	hrefFor := func(f, t model.Period, sc string) string { return journalHref(obj.ID, f, t, sc, dupOn) }
 	lastYear := model.Period{Year: today.Year - 1, Month: 1}
 	lastYearEnd := model.Period{Year: today.Year - 1, Month: 12}
 	data.From = from
@@ -1147,9 +840,10 @@ func (s *Server) handleJournal(w http.ResponseWriter, r *http.Request) {
 	data.PrevYear = year - 1
 	data.NextYear = year + 1
 	data.Rows = rows
+	data.WaterPrintHref = readingsPrintHref(obj.ID, from, to, "water", dupOn)
+	data.EnergyPrintHref = readingsPrintHref(obj.ID, from, to, "energy", dupOn)
 	data.Resources = resources
 	data.HasData = len(meters) > 0
-	data.HasYear = hasYear
 	data.Scope = scope
 	data.ScopeAllHref = hrefFor(from, to, "all")
 	data.ScopeWaterHref = hrefFor(from, to, "water")
@@ -1195,6 +889,7 @@ func (s *Server) handleJournal(w http.ResponseWriter, r *http.Request) {
 	// Выгрузка: CSV — показания за период, PDF — тот же документ, что и
 	// «Печать/отправить» у «Итогов» (за месяц — сведения, за период — ведомость).
 	data.CSVHref = "/export.csv?" + url.Values{
+		"scope": {scope}, "dup": {strconv.FormatBool(dupOn)},
 		"object": {strconv.FormatInt(obj.ID, 10)},
 		"from":   {from.String()},
 		"to":     {to.String()},
@@ -1218,9 +913,6 @@ func (s *Server) handleJournal(w http.ResponseWriter, r *http.Request) {
 	data.MoneyCSVHref = "/export.csv?" + chargesQuery.Encode()
 	data.MoneyDocPDFHref = "/pdf?" + chargesQuery.Encode()
 
-	// Таблица «Итоги» ссылается на лист показаний: собираем её после ссылки.
-	data.JournalTable = buildJournalTable(rows, resources, data.Totals,
-		monthsCount, data.RangeLabel, data.StatementHref, dupOn)
 	selected := today
 	if shared.Year == year {
 		selected = shared

@@ -46,8 +46,26 @@
 <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19h14"/></svg>
 {{end}}
 
+{{define "icon-upload"}}
+<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4m-4.5 4.5L12 4l4.5 4.5M5 16v4h14v-4"/></svg>
+{{end}}
+
+{{define "icon-heat"}}
+<svg class="ico ico-res" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M6 20c-4-6 4-8 0-14m6 14c-4-7 4-9 0-17m6 17c-4-6 4-8 0-14"/></svg>
+{{end}}
+
 {{define "icon-print"}}
 <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 9V4h10v5"/><rect x="4" y="9" width="16" height="7" rx="1.5"/><path d="M7 14h10v6H7z"/></svg>
+{{end}}
+
+{{define "invoice-lines"}}
+<dl class="invoice-lines">{{range .}}<div><dt>{{.Name}}{{if .Period}} за {{.Period}}{{end}}</dt><dd>{{.Amount}} ₽</dd></div>{{else}}<div>По выбранному ресурсу начислений нет.</div>{{end}}</dl>
+{{end}}
+
+{{define "invoice-payment"}}
+<div class="bill-payment">
+<button type="button" class="invoice-payment-toggle" data-invoice-payment="/o/{{.ObjectID}}/billing/{{.Month}}/payment" aria-pressed="{{.Paid}}" data-revision="{{.Revision}}" aria-label="Оплата счёта №{{.Number}} за {{.Label}}"><span class="invoice-payment-unpaid" aria-hidden="true">{{if .PartiallyPaid}}Частично{{else}}Не оплачено{{end}}</span><span class="invoice-payment-paid" aria-hidden="true">Оплачено</span><span class="sr-only" data-payment-label>{{if .Paid}}Оплачено{{else if .PartiallyPaid}}Частично оплачено{{else}}Не оплачено{{end}}</span></button>
+<small role="status"></small><small data-payment-detail>{{.PaymentDetail}}</small></div>
 {{end}}
 
 {{define "icon-drop"}}

@@ -1,10 +1,14 @@
 package store
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -23,31 +27,88 @@ func DefaultBackupDir(dbPath string) string {
 	return filepath.Join(filepath.Dir(dbPath), "backups")
 }
 
+func supportedVersion(version int) error {
+	if version > schemaVersion {
+		return fmt.Errorf("версия базы %d новее поддерживаемой %d", version, schemaVersion)
+	}
+	return nil
+}
+
+// Only files produced with a content digest are eligible for automatic deletion.
+var managedBackupName = regexp.MustCompile(`^meterzone-[0-9]{8}-[0-9]{6}-[0-9]+-([a-f0-9]{32})-([a-f0-9]{64})[.]db$`)
+
+func backupDigest(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	digest := sha256.New()
+	if _, err := io.Copy(digest, file); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func (s *Store) backupBeforeUpgrade() error {
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if err := supportedVersion(version); err != nil {
+		return err
+	}
+	if version == schemaVersion {
+		return nil
+	}
+	var existing bool
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='objects')`).Scan(&existing); err != nil {
+		return err
+	}
+	if existing {
+		if _, err := s.Backup(filepath.Join(filepath.Dir(s.path), "before-upgrade")); err != nil {
+			return fmt.Errorf("копия до миграции: %w", err)
+		}
+	}
+	return nil
+}
+
 // Backup делает согласованную копию базы через VACUUM INTO.
 func (s *Store) Backup(dir string) (Backup, error) {
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
 	if dir == "" {
 		dir = DefaultBackupDir(s.path)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return Backup{}, fmt.Errorf("каталог копий: %w", err)
 	}
-	now := time.Now().In(s.loc)
-	name := fmt.Sprintf("meterzone-%s.db", now.Format("20060102-150405"))
-	dst := filepath.Join(dir, name)
-
-	// На случай совпадения имён в одну секунду.
-	for i := 2; fileExists(dst); i++ {
-		name = fmt.Sprintf("meterzone-%s-%d.db", now.Format("20060102-150405"), i)
-		dst = filepath.Join(dir, name)
+	part, err := os.CreateTemp(dir, "meterzone-"+time.Now().In(s.loc).Format("20060102-150405")+"-*.part")
+	if err != nil {
+		return Backup{}, err
 	}
-
-	if _, err := s.db.Exec(`VACUUM INTO ?`, dst); err != nil {
-		// Резервный вариант для драйверов без параметров в VACUUM.
-		escaped := strings.ReplaceAll(dst, "'", "''")
-		if _, err2 := s.db.Exec(fmt.Sprintf("VACUUM INTO '%s'", escaped)); err2 != nil {
-			return Backup{}, fmt.Errorf("резервная копия: %v", err)
+	tmp := part.Name()
+	defer os.Remove(tmp)
+	if err := part.Close(); err != nil {
+		return Backup{}, err
+	}
+	if _, err := s.db.Exec(`VACUUM INTO ?`, tmp); err != nil {
+		return Backup{}, fmt.Errorf("резервная копия: %w", err)
+	}
+	// The snapshot taken before the first migration has no installation ID yet.
+	base := strings.TrimSuffix(tmp, ".part")
+	if s.backupOwner != "" {
+		digest, err := backupDigest(tmp)
+		if err != nil {
+			return Backup{}, err
 		}
+		base += "-" + s.backupOwner + "-" + digest
 	}
+	dst := base + ".db"
+	if err := os.Rename(tmp, dst); err != nil {
+		return Backup{}, err
+	}
+	name := filepath.Base(dst)
 	info, err := os.Stat(dst)
 	if err != nil {
 		return Backup{}, err
@@ -87,21 +148,62 @@ func (s *Store) ListBackups(dir string) ([]Backup, error) {
 	return out, nil
 }
 
-// PruneBackups удаляет старые копии, оставляя keep самых новых.
-func (s *Store) PruneBackups(dir string, keep int) ([]string, error) {
-	if keep < 1 {
-		keep = 1
-	}
-	list, err := s.ListBackups(dir)
+// Managed copies are scoped to this installation. Other and legacy files remain
+// available for manual restoration, but never affect scheduling or retention.
+func (s *Store) managedBackups(dir string) ([]Backup, error) {
+	all, err := s.ListBackups(dir)
 	if err != nil {
 		return nil, err
 	}
+	var managed []Backup
+	for _, b := range all {
+		match := managedBackupName.FindStringSubmatch(b.Name)
+		if match != nil && match[1] == s.backupOwner {
+			managed = append(managed, b)
+		}
+	}
+	return managed, nil
+}
+
+// PruneBackups удаляет старые копии, оставляя keep самых новых.
+func (s *Store) PruneBackups(dir string, keep int) ([]string, error) {
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+	if keep < 1 {
+		keep = 1
+	}
+	list, err := s.managedBackups(dir)
+	if err != nil {
+		return nil, err
+	}
+	if len(list) <= keep {
+		return nil, nil
+	}
 	var removed []string
-	for i, b := range list {
-		if i < keep {
+	active, err := os.Stat(s.path)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range list {
+		info, err := os.Lstat(b.Path)
+		if err != nil {
+			return removed, err
+		}
+		if !info.Mode().IsRegular() || os.SameFile(info, active) {
 			continue
 		}
-		if err := os.Remove(b.Path); err == nil {
+		digest, err := backupDigest(b.Path)
+		if err != nil {
+			return removed, err
+		}
+		if strings.HasSuffix(b.Name, "-"+digest+".db") {
+			if keep > 0 {
+				keep--
+				continue
+			}
+			if err := os.Remove(b.Path); err != nil {
+				return removed, err
+			}
 			removed = append(removed, b.Name)
 		}
 	}
@@ -110,16 +212,11 @@ func (s *Store) PruneBackups(dir string, keep int) ([]string, error) {
 
 // BackupDue проверяет, что с момента последней копии прошло больше interval.
 func (s *Store) BackupDue(dir string, interval time.Duration) bool {
-	list, err := s.ListBackups(dir)
+	list, err := s.managedBackups(dir)
 	if err != nil || len(list) == 0 {
 		return true
 	}
 	return time.Since(list[0].Time) > interval
-}
-
-func fileExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
 }
 
 // ValidateDBFile проверяет, что файл является корректной базой SQLite.
@@ -142,7 +239,7 @@ func ValidateDBFile(path string) error {
 
 // BackupDueMonth проверяет, что в этом календарном месяце копии ещё не было.
 func (s *Store) BackupDueMonth(dir string) bool {
-	list, err := s.ListBackups(dir)
+	list, err := s.managedBackups(dir)
 	if err != nil || len(list) == 0 {
 		return true
 	}

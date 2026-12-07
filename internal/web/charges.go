@@ -16,8 +16,9 @@ import (
 
 // moneyCellView — позиция месяца: аванс или счёт.
 type moneyCellView struct {
-	Period   string // YYYY-M: ключ записи
-	Field    string // advance_sum | invoice_sum
+	Period   string  // YYYY-M: ключ записи
+	Field    string  // advance_sum | invoice_sum
+	Received float64 // фактически оплачено по сохранённой редакции
 	SumRaw   float64
 	SumText  string // «12 000» — для поля ввода (без разрядов не нужен, ёмкость поля ограничена)
 	SumValue string // «12000» или «12000,5» — для value
@@ -46,17 +47,17 @@ type moneyTableRowView struct {
 
 // moneyTableTotalView — итог под таблицей и сводка над ней.
 type moneyTableTotalView struct {
-	Advance     moneyCellView
-	Invoice     moneyCellView
-	Total       float64
-	TotalText   string
-	Paid        float64
-	PaidText    string
-	Due         float64
-	DueText     string
-	HasAny      bool
-	CountPaid   int
-	CountDue    int
+	Advance    moneyCellView
+	Invoice    moneyCellView
+	Total      float64
+	TotalText  string
+	Paid       float64
+	PaidText   string
+	Due        float64
+	DueText    string
+	HasAny     bool
+	CountPaid  int
+	CountDue   int
 	CountEmpty int
 }
 
@@ -85,20 +86,10 @@ func moneyCellFrom(p model.Period, field string, sum float64, paid bool) moneyCe
 	return c
 }
 
-// moneyTableRowFrom — строка таблицы по записи месяца.
-func moneyTableRowFrom(_ model.Account, p model.Period, rec model.Record, current bool) moneyTableRowView {
-	row := moneyTableRowView{
-		Period:    p.String(),
-		PeriodRaw: p,
-		Label:     p.MonthName(),
-		IsCurrent: current,
-		Advance:   moneyCellFrom(p, "advance_sum", rec.AdvanceSum, rec.AdvancePaid),
-		Invoice:   moneyCellFrom(p, "invoice_sum", rec.InvoiceSum, rec.InvoicePaid),
-		Total:     rec.Total(),
-	}
-	row.TotalText = moneyOrDash(row.Total)
-	row.HasAny = row.Advance.HasSum || row.Invoice.HasSum
-	return row
+func billingCell(p model.Period, field string, charged, received int64) moneyCellView {
+	cell := moneyCellFrom(p, field, float64(charged)/100, received > 0 && received >= charged)
+	cell.Received = float64(received) / 100
+	return cell
 }
 
 // moneyTotalFrom сводит итог по записям года.
@@ -140,12 +131,12 @@ type moneyYearData struct {
 	JournalHref   string // назад в журнал
 	StatementHref string // куда ведёт «Печать\отправить»
 
-	Account       string
-	AccountLbl    string
-	Rows          []moneyTableRowView
-	Totals        moneyTableTotalView
-	HasAny        bool
-	Editable      bool
+	Account    string
+	AccountLbl string
+	Rows       []moneyTableRowView
+	Totals     moneyTableTotalView
+	HasAny     bool
+	Editable   bool
 
 	// Период таблицы: на странице начислений это весь год, в журнале —
 	// выбранный диапазон.
@@ -157,7 +148,6 @@ type moneyYearData struct {
 	SingleMonth bool
 	MonthLabel  string // подпись одной строки, если период — один месяц
 }
-
 
 // rangeText — подпись периода для заголовка таблицы.
 func rangeText(from, to model.Period) string {
@@ -270,12 +260,8 @@ func moneyDocTotals(rows []moneyTableRowView) (advTotal, invTotal, advPaid, invP
 	for _, row := range rows {
 		advTotal += row.Advance.SumRaw
 		invTotal += row.Invoice.SumRaw
-		if row.Advance.Paid {
-			advPaid += row.Advance.SumRaw
-		}
-		if row.Invoice.Paid {
-			invPaid += row.Invoice.SumRaw
-		}
+		advPaid += row.Advance.Received
+		invPaid += row.Invoice.Received
 	}
 	return model.Round2(advTotal), model.Round2(invTotal),
 		model.Round2(advPaid), model.Round2(invPaid)
@@ -295,6 +281,7 @@ func moneyDocSumMarked(c moneyCellView) docgen.Cell {
 	}
 	return cell
 }
+
 // moneyDocSum — сумма в колонке «Аванс»/«Счёт».
 func moneyDocSum(c moneyCellView) docgen.Cell {
 	if !c.HasSum {
@@ -306,7 +293,15 @@ func moneyDocSum(c moneyCellView) docgen.Cell {
 // moneyDocPaid — оплата строки: «Оплачено», только если оплачены и
 // аванс, и счёт; иначе «Не оплачено».
 func moneyDocPaid(a, b moneyCellView) docgen.Cell {
+	received := model.Round2(a.Received + b.Received)
+	total := model.Round2(a.SumRaw + b.SumRaw)
 	switch {
+	case received > total:
+		return docgen.Cell{Text: "Переплата " + model.FormatMoney(received-total)}
+	case received > 0 && received < total:
+		return docgen.Cell{Text: "Частично: " + model.FormatMoney(received)}
+	case received > 0 && received == total:
+		return docgen.Cell{Text: "Оплачено"}
 	case !a.HasSum && !b.HasSum:
 		return docgen.Cell{Text: "—", Muted: true}
 	case paidState(a) && paidState(b):

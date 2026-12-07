@@ -119,6 +119,18 @@ func Send(cfg Config, to, subject, body, attachName string, attach []byte) error
 
 // SendFile отправляет письмо с произвольным вложением.
 func SendFile(cfg Config, to, subject, body, attachName string, attach []byte, contentType string) error {
+	return SendFiles(cfg, to, subject, body, []Attachment{{attachName, contentType, attach}})
+}
+
+type Attachment struct {
+	Name, ContentType string
+	Data              []byte
+}
+
+func SendFiles(cfg Config, to, subject, body string, files []Attachment) error {
+	if strings.ContainsAny(subject, "\r\n") {
+		return fmt.Errorf("тема должна занимать одну строку")
+	}
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
@@ -143,7 +155,7 @@ func SendFile(cfg Config, to, subject, body, attachName string, attach []byte, c
 	if err != nil {
 		return err
 	}
-	if _, err := wc.Write(buildMessage(cfg, addr.Address, subject, body, attachName, attach, contentType)); err != nil {
+	if _, err := wc.Write(buildFiles(cfg, addr.Address, subject, body, files)); err != nil {
 		wc.Close()
 		return err
 	}
@@ -154,6 +166,9 @@ func SendFile(cfg Config, to, subject, body, attachName string, attach []byte, c
 }
 
 func buildMessage(cfg Config, to, subject, body, attachName string, attach []byte, contentType string) []byte {
+	return buildFiles(cfg, to, subject, body, []Attachment{{attachName, contentType, attach}})
+}
+func buildFiles(cfg Config, to, subject, body string, files []Attachment) []byte {
 	var b bytes.Buffer
 	boundary := randomBoundary()
 	fromName := strings.TrimSpace(cfg.FromName)
@@ -175,19 +190,24 @@ func buildMessage(cfg Config, to, subject, body, attachName string, attach []byt
 	writeBase64(&b, []byte(body))
 	b.WriteString("\r\n")
 
-	if len(attach) > 0 {
+	for _, file := range files {
+		attachName, contentType, attach := file.Name, file.ContentType, file.Data
+		if len(attach) == 0 {
+			continue
+		}
 		name := attachName
 		if name == "" {
 			name = "document.pdf"
 		}
 		b.WriteString("--" + boundary + "\r\n")
 		escaped := url.PathEscape(name)
-		fallback := "document.pdf"
 		if isASCII(name) {
-			fallback = name
+			b.WriteString("Content-Type: " + contentType + "; name=\"" + name + "\"; name*=UTF-8''" + escaped + "\r\n")
+			b.WriteString("Content-Disposition: attachment; filename=\"" + name + "\"; filename*=UTF-8''" + escaped + "\r\n")
+		} else {
+			b.WriteString("Content-Type: " + mime.FormatMediaType(contentType, map[string]string{"name": name}) + "\r\n")
+			b.WriteString("Content-Disposition: " + mime.FormatMediaType("attachment", map[string]string{"filename": name}) + "\r\n")
 		}
-		b.WriteString("Content-Type: " + contentType + "; name=\"" + fallback + "\"; name*=UTF-8''" + escaped + "\r\n")
-		b.WriteString("Content-Disposition: attachment; filename=\"" + fallback + "\"; filename*=UTF-8''" + escaped + "\r\n")
 		b.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
 		writeBase64(&b, attach)
 		b.WriteString("\r\n")

@@ -1,0 +1,13 @@
+{{define "page"}}
+<link rel="stylesheet" href="/assets/readings-print.css?v={{.AssetVersion}}">
+<div class="readings-print-actions"><a class="btn btn-ghost" href="{{.Back}}">{{template "icon-left"}}В журнал</a><button class="btn btn-primary" type="button" data-print>{{template "icon-print"}}Печать</button></div>
+<article class="readings-print">
+<h1>{{.Title}}</h1><p>{{.Object.Title}} · {{.Period}}</p>{{if .Object.Address}}<p class="muted">{{.Object.Address}}</p>{{end}}
+{{range .Tables}}
+<div class="readings-print-table"><table>
+<thead><tr><th rowspan="2" scope="col">Месяц и год</th>{{range .Meters}}<th colspan="3" scope="colgroup">{{.Resource.Label}}{{if .IsSub}} · дубль{{end}}<small>{{.Title}} · Счётчик №{{.Serial}}</small></th>{{end}}</tr>
+<tr>{{range .Meters}}<th scope="col">Предыдущее</th><th scope="col">Переданное</th><th scope="col">Расход, {{.Resource.Unit}}</th>{{end}}</tr></thead>
+<tbody>{{range .Rows}}<tr><th scope="row">{{.Label}}</th>{{range .Values}}<td class="previous">{{.Previous}}</td><td class="current">{{.Current}}</td><td>{{.Usage}}</td>{{end}}</tr>{{end}}</tbody>
+<tfoot><tr><th scope="row">Расход за период</th>{{range .Totals}}<td colspan="2"></td><td>{{.}}</td>{{end}}</tr></tfoot></table></div>
+{{else}}<p class="muted">За выбранный период переданных показаний нет.</p>{{end}}
+</article>{{end}}

@@ -1,4 +1,5 @@
 {{define "page"}}
+<link rel="stylesheet" href="/assets/billing.css?v={{.AssetVersion}}">
 {{if .IsFuture}}<p class="note">Выбран будущий месяц: показания можно внести заранее.</p>{{end}}
 
 <div class="entry-layout grid-layout">
@@ -8,6 +9,7 @@
   <section class="top-panel home-top">
     <div class="jt-row jt-obj">
       {{template "objectseg" .}}
+
     </div>
     <div class="jt-row jt-period">
       <div class="year-pick">
@@ -65,7 +67,6 @@
               {{.Meter.Title}}
               {{if .IsSub}}<span class="badge badge-sub">дублирующий</span>{{end}}
             </span>
-            {{if .Meter.Detail}}<small class="meter-id">{{.Meter.Detail}}</small>{{end}}
             {{if .HasChildren}}<small class="net-note">расчётный для этого дубля</small>{{end}}
           </div>
           <div class="meter-prev">
@@ -76,9 +77,10 @@
             <span class="sr-only">Текущие показания, {{.Meter.Title}}</span>
             <input type="text" inputmode="decimal" enterkeyhint="next" autocomplete="off"
                    name="v_{{.Meter.ID}}" value="{{.CurrText}}" placeholder="—"
-                   data-prev="{{.PrevRaw}}" data-meter="{{.Meter.ID}}"
+                   data-revision="{{.Revision}}" data-prev="{{.PrevRaw}}" data-meter="{{.Meter.ID}}"
                    {{if .Auto}}data-auto="1"{{end}}
                    {{if .IsSub}}data-parent-meter="{{.Meter.ParentID}}" data-offset="{{.OffsetRaw}}"{{end}}>
+            <input type="hidden" name="rev_{{.Meter.ID}}" value="{{.Revision}}">
             <span class="unit">{{$unit}}</span>
             {{if .Auto}}<span class="auto-tag">авто</span>{{end}}
           </label>
@@ -98,60 +100,29 @@
   </div>
 
   <aside class="entry-side">
-      {{if .FinanceAny}}
-      <section class="panel finance-panel" data-object="{{.Object.ID}}"
-               data-period="{{.Period.String}}">
-        <div class="section-head">
-          <h2>Начисления</h2>
-        </div>
-
-        {{range .FinanceTable}}
-        <div class="fin-row" data-money-row data-account="{{.Account}}">
-          <div class="fin-head">
-            <span class="fin-label">{{.Label}}</span>
-            <span class="st {{.Status}}">{{.StatusRu}}</span>
-          </div>
-          <div class="fin-fields">
-            {{if .ShowAdvance}}
-            <label class="fin-field">
-              <span class="fin-cap">Аванс</span>
-              <span class="fin-input">
-                <input class="num" type="text" inputmode="decimal" autocomplete="off"
-                       name="advance_{{.Account}}" value="{{.AdvanceText}}" data-advance="{{.Account}}" aria-label="Аванс">
-                <button type="button" class="st-check{{if .AdvancePaid}} is-paid{{end}}"
-                        data-paid-toggle="advance_paid_{{.Account}}"
-                        data-flag-target="advance_paid_{{.Account}}"
-                        aria-label="Аванс оплачен" aria-pressed="{{if .AdvancePaid}}true{{else}}false{{end}}">✓</button>
-              </span>
-              <input type="hidden" name="advance_paid_{{.Account}}" value="{{if .AdvancePaid}}1{{end}}" data-paid-input="advance_paid_{{.Account}}">
-            </label>
-            {{else}}
-            <input type="hidden" name="advance_{{.Account}}" value="{{.AdvanceText}}">
-            <input type="hidden" name="advance_paid_{{.Account}}" value="{{if .AdvancePaid}}1{{end}}">
-            {{end}}
-
-            {{if .ShowBill}}
-            <label class="fin-field">
-              <span class="fin-cap">Счёт</span>
-              <span class="fin-input">
-                <input class="num" type="text" inputmode="decimal" autocomplete="off"
-                       name="charged_{{.Account}}" value="{{.ChargedText}}" data-charged="{{.Account}}" aria-label="Счёт">
-                <button type="button" class="st-check{{if .Paid}} is-paid{{end}}"
-                        data-paid-toggle="paid_{{.Account}}"
-                        data-flag-target="paid_{{.Account}}"
-                        aria-label="Счёт оплачен" aria-pressed="{{if .Paid}}true{{else}}false{{end}}">✓</button>
-              </span>
-              <input type="hidden" name="paid_{{.Account}}" value="{{if .Paid}}1{{end}}" data-paid-input="paid_{{.Account}}">
-            </label>
-            {{else}}
-            <input type="hidden" name="charged_{{.Account}}" value="{{.ChargedText}}">
-            <input type="hidden" name="paid_{{.Account}}" value="{{if .Paid}}1{{end}}">
-            {{end}}
-          </div>
-        </div>
-        {{end}}
-      </section>
-      {{end}}
+    {{if or .BillingEnabled .BillingStatus.Saved}}
+    <section class="panel form-section bill-stack finance-panel">
+      <h2>Начисления · {{.Period.Label}}</h2>
+      {{if .BillingStatus.Saved}}
+      <p>Счёт №{{.BillingStatus.Number}} от {{.BillingStatus.Date}}</p>
+      {{template "invoice-lines" .BillingStatus.Lines}}
+      <div class="invoice-sum"><span>Итого по счёту</span><strong>{{.BillingStatus.Total}}</strong></div>
+      {{template "invoice-payment" .BillingStatus.BillingJournalRow}}
+      {{else}}<p class="muted">Начисления появятся после формирования счёта за {{accusative .Period}}.</p>{{end}}
+    </section>
+    {{end}}
+    {{if or .BillingEnabled .BillingStatus.Saved}}
+    <section class="panel form-section bill-stack tenant-bill-status">
+      <div class="section-head"><h2>Счета и Акты</h2></div>
+      <p class="muted">{{.Period.Label}}{{if .BillingStatus.Saved}} · №{{.BillingStatus.Number}}{{end}}</p>
+      {{if .BillingStatus.Saved}}
+      <p>✓ Счёт и акт сохранены</p>
+      <p>Файлы · {{.BillingStatus.Attachments}}</p>
+      {{if .BillingStatus.SentAt}}<p>✓ Письмо отправлено · {{.BillingStatus.SentAt}}</p>{{else}}<p class="muted">Письмо ещё не отправлено</p>{{end}}
+      {{else}}<p class="muted">Счёт и акт за этот месяц ещё не сформированы</p>{{end}}
+      <a class="btn btn-primary" data-wait-save href="/o/{{.Object.ID}}/billing/{{.Period}}">{{if .BillingStatus.Saved}}Открыть счёт и акт{{else}}Перейти к формированию{{end}}</a>
+    </section>
+    {{end}}
   </aside>
 </form>
 </div>

@@ -1,8 +1,12 @@
 package store
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -20,12 +24,27 @@ type ImportStats struct {
 
 // ImportLegacy импортирует данные приложения MeterZone 0.x
 // (таблицы addresses, meters, readings) как новые объекты.
-func (s *Store) ImportLegacy(path string) (ImportStats, error) {
+func (s *Store) ImportLegacy(path string) (ImportStats, error) { return s.ImportLegacyCopy(path, "") }
+func (s *Store) ImportLegacyCopy(path, copyKey string) (ImportStats, error) {
 	var stats ImportStats
 	if err := ValidateDBFile(path); err != nil {
 		return stats, err
 	}
 
+	f, err := os.Open(path)
+	if err != nil {
+		return stats, err
+	}
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	f.Close()
+	if err != nil {
+		return stats, err
+	}
+	sourceKey := fmt.Sprintf("legacy_import:%x", h.Sum(nil))
+	if copyKey != "" {
+		sourceKey += ":" + copyKey
+	}
 	old, err := sql.Open("sqlite", path+"?mode=ro&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return stats, fmt.Errorf("открытие старой базы: %w", err)
@@ -168,6 +187,26 @@ func (s *Store) ImportLegacy(path string) (ImportStats, error) {
 		return stats, err
 	}
 	defer tx.Rollback()
+	result, err := tx.Exec(`INSERT INTO settings(key,value) VALUES(?,'1') ON CONFLICT(key) DO NOTHING`, sourceKey)
+	if err != nil {
+		return stats, err
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return stats, err
+	}
+	if inserted == 0 {
+		var receipt string
+		if err := tx.QueryRow("SELECT value FROM settings WHERE key=?", sourceKey).Scan(&receipt); err != nil {
+			return stats, err
+		}
+		if receipt != "1" {
+			if err := json.Unmarshal([]byte(receipt), &stats); err != nil {
+				return stats, err
+			}
+		}
+		return stats, nil
+	}
 
 	now := time.Now().In(s.loc).Format(time.RFC3339)
 	objMap := map[int64]int64{}
@@ -282,6 +321,13 @@ func (s *Store) ImportLegacy(path string) (ImportStats, error) {
 		stats.Money++
 	}
 
+	receipt, err := json.Marshal(stats)
+	if err != nil {
+		return stats, err
+	}
+	if _, err := tx.Exec("UPDATE settings SET value=? WHERE key=?", string(receipt), sourceKey); err != nil {
+		return stats, err
+	}
 	if err := tx.Commit(); err != nil {
 		return stats, err
 	}

@@ -11,7 +11,7 @@
   <div>
     <p class="eyebrow">Удаление объекта</p>
     <h1>{{.Object.Title}}</h1>
-    <p class="muted">Вместе с объектом удалятся все приборы и показания за всё время. Это нельзя отменить.</p>
+    <p class="muted">Вместе с объектом удалятся приборы, показания и финансовые документы за всё время. Это нельзя отменить.</p>
   </div>
 </section>
 
@@ -23,6 +23,10 @@
     <dl class="summary-list">
       <div><dt>Приборов учёта</dt><dd>{{.Meters}}</dd></div>
       <div><dt>Показаний</dt><dd>{{.Readings}}</dd></div>
+      <div><dt>Выданных комплектов счёта и акта</dt><dd>{{.Impact.Packages}}</dd></div>
+      <div><dt>Отметок об оплате и отправке</dt><dd>{{.Impact.Payments}} / {{.Impact.Mail}}</dd></div>
+      <div><dt>Записей финансового учёта</dt><dd>{{.Impact.Money}}</dd></div>
+      <div><dt>Настроек выставления счетов</dt><dd>{{.Impact.Configs}}</dd></div>
       {{if .HasData}}
       <div><dt>Период</dt><dd>{{.FirstText}} — {{.LastText}}</dd></div>
       {{end}}
@@ -36,12 +40,13 @@
     {{end}}
   </section>
 
+  <form method="post" action="/objects/{{.Object.ID}}/archive"><button class="btn" type="submit">Архивировать объект с историей</button> <a href="/settings#backup">Создать полную резервную копию</a></form>
   <section class="panel panel-danger">
     <h2 class="h2">Удалить объект</h2>
     <p class="hint">{{if .HasData}}Показания хранились только здесь. Если нужна история — сначала выгрузите файл.{{else}}Удаление необратимо.{{end}}</p>
     <form method="post" action="/objects/{{.Object.ID}}/delete" class="form-actions"
           data-confirm="Удалить объект «{{.Object.Title}}» со всеми приборами и показаниями?">
-      <input type="hidden" name="confirmed" value="1">
+      <input type="hidden" name="confirmed" value="1"><input type="hidden" name="impact" value="{{.Impact.Token}}">
       <button class="btn btn-danger" type="submit">Удалить без выгрузки</button>
       <a class="btn btn-ghost" href="/objects/{{.Object.ID}}/edit">Отмена</a>
     </form>

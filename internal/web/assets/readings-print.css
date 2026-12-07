@@ -1,0 +1,33 @@
+.readings-print-actions{display:flex;justify-content:space-between;margin-bottom:18px;gap:10px}
+.readings-print{background:var(--surface);color:var(--ink);padding:28px;border:1px solid var(--line);border-radius:10px}
+.readings-print h1{font-size:23px;margin-bottom:6px}
+.readings-print-table{overflow-x:auto;border:1px solid var(--line-strong);border-radius:8px;margin-top:24px}
+.readings-print table{width:100%;min-width:640px;border-collapse:collapse;table-layout:fixed;font-size:13px;font-variant-numeric:tabular-nums}
+.readings-print th,.readings-print td{padding:10px 7px;border-top:1px solid var(--line);text-align:right}
+.readings-print thead th,.readings-print tfoot{background:var(--surface-2);font-weight:600}
+.readings-print thead tr:first-child th{border-top:0}
+.readings-print thead th[colspan]{text-align:center;border-left:1px solid var(--line-strong)}
+.readings-print thead small{display:block;margin-top:5px;font-weight:400;color:var(--ink-2)}
+.readings-print tr>th:first-child{text-align:left;width:21%}
+.readings-print thead tr:nth-child(2)>th:first-child{width:auto;text-align:right}
+.readings-print tbody th{font-weight:400}
+.readings-print .previous{color:var(--muted)}
+.readings-print .current{font-weight:650;border-left:1px solid var(--line)}
+.readings-print tbody td:nth-child(5){border-left:1px solid var(--line-strong)}
+.readings-print tfoot th,.readings-print tfoot td{border-top:2px solid var(--line-strong)}
+@media(max-width:600px){.readings-print{padding:14px}.readings-print h1{font-size:20px}}
+@media print{
+ @page{size:A4 portrait;margin:15mm}
+ body{background:white!important;padding:0!important;color:black!important}
+ .topbar,.tabbar,.skip,.page-flash-stack,.readings-print-actions{display:none!important}
+ .wrap{max-width:none!important;padding:0!important;margin:0!important}
+ .readings-print{padding:0;border:0;background:white;color:black}
+ .readings-print-table{overflow:visible;border-color:#aaa;border-radius:0;break-inside:auto}
+ .readings-print-table+.readings-print-table{break-before:page}
+ .readings-print table{min-width:0;font-size:9pt}
+ .readings-print th,.readings-print td{padding:8px 4px;border-color:#ddd;color:black}
+ .readings-print thead th,.readings-print tfoot{background:#f1f1f1}
+ .readings-print .previous{color:#555}
+ .readings-print thead{display:table-header-group}
+ .readings-print tr{break-inside:avoid}
+}

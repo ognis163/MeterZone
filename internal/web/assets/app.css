@@ -8,7 +8,7 @@
   --ink: #14181a;
   --ink-2: #3b4347;
   --muted: #6d757a;
-  --faint: #9aa0a4;
+  --faint: #545e62;
   --line: #e5e4dd;
   --line-strong: #d2d1c8;
   --accent: #0f5c4d;
@@ -39,7 +39,7 @@
     --ink: #edf0ec;
     --ink-2: #c4cac6;
     --muted: #939c97;
-    --faint: #737c77;
+    --faint: #b1bcb6;
     --line: #262c29;
     --line-strong: #343b37;
     --accent: #5fb79d;
@@ -58,6 +58,8 @@
 *,
 *::before,
 *::after { box-sizing: border-box; }
+
+[hidden] { display: none !important; }
 
 html { -webkit-text-size-adjust: 100%; }
 
@@ -429,7 +431,7 @@ input[type="file"]::file-selector-button {
 }
 .meter-prev, .meter-diff { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .meter-prev .lbl, .meter-diff .lbl {
-  font-size: 9.5px; text-transform: uppercase; letter-spacing: .08em;
+  font-size: 12px; text-transform: uppercase; letter-spacing: .08em;
   color: var(--faint); font-weight: 600;
 }
 .meter-prev .val { font-size: 15px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
@@ -445,7 +447,7 @@ input[type="file"]::file-selector-button {
 }
 .meter-input .unit {
   position: absolute; right: 12px; top: 50%; transform: translateY(-50%);
-  font-size: 11px; color: var(--faint); pointer-events: none;
+  font-size: 12px; color: var(--faint); pointer-events: none;
 }
 .meter.is-invalid input { border-color: var(--danger); }
 .meter-error {
@@ -694,7 +696,7 @@ a.jrow:hover { background: var(--surface-2); }
   --ink: #14181a;
   --ink-2: #3b4347;
   --muted: #6d757a;
-  --faint: #9aa0a4;
+  --faint: #545e62;
   --line: #e5e4dd;
   --line-strong: #d2d1c8;
   --accent: #0f5c4d;
@@ -715,7 +717,7 @@ a.jrow:hover { background: var(--surface-2); }
   --ink: #edf0ec;
   --ink-2: #c4cac6;
   --muted: #939c97;
-  --faint: #737c77;
+  --faint: #b1bcb6;
   --line: #262c29;
   --line-strong: #343b37;
   --accent: #5fb79d;
@@ -737,7 +739,7 @@ a.jrow:hover { background: var(--surface-2); }
     --ink: #edf0ec;
     --ink-2: #c4cac6;
     --muted: #939c97;
-    --faint: #737c77;
+    --faint: #b1bcb6;
     --line: #262c29;
     --line-strong: #343b37;
     --accent: #5fb79d;
@@ -3368,7 +3370,7 @@ td.total-cell { white-space: nowrap; }
   .meter-name { font-size: 16px; }
   .meter-name small { font-size: 12.5px; }
   .meter-prev .lbl,
-  .meter-diff .lbl { font-size: 10.5px; }
+  .meter-diff .lbl { font-size: 12px; }
   .meter-prev .val { font-size: 16px; }
   .meter-diff .val { font-size: 17px; }
   .meter-input input { height: 54px; font-size: 19px; }
@@ -3393,3 +3395,71 @@ td.total-cell { white-space: nowrap; }
   /* --- нижнее меню --- */
   .tabbar a { font-size: 11px; }
 }
+/* Shared interface typography. Numeric meter fields retain their display scale. */
+:root{--section-title-size:16px;--body-size:14px;--label-size:13px}
+.panel .section-head h2,.finance-panel .section-head h2,.journal-panel .ph-main,.tenant-bill-status .section-head h2{font-size:var(--section-title-size);font-weight:600;letter-spacing:-.012em;line-height:1.4}
+.tenant-bill-status{font-size:var(--body-size)}
+.tenant-bill-status .section-head{margin-bottom:0}
+.billing,.bill-config{font-family:var(--font);font-size:var(--body-size)}
+.billing input,.billing textarea,.bill-config input,.bill-config textarea{font-family:inherit}
+
+/* Mobile panels must size to the viewport, including long names and paths. */
+.page-head > div { min-width: 0; }
+.page-head h1, .page-head p, .meter-name { overflow-wrap: anywhere; }
+@media (max-width: 759px) {
+  .settings-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings-col, .settings-grid .panel { min-width: 0; }
+  .backup-name { min-width: 0; overflow-wrap: anywhere; }
+  .section-head { flex-wrap: wrap; }
+  .page-head { flex-wrap: wrap; align-items: flex-start; }
+  .page-head > div:first-child { flex: 1 1 100%; min-width: 0; }
+  .page-head .page-actions { width: 100%; justify-content: flex-start; }
+  .page-head .btn { max-width: 100%; white-space: normal; }
+  .page-head h1, .object-title, .meter-row-main { overflow-wrap: anywhere; }
+  .top-panel .jt-data { flex-wrap: wrap; }
+  .grid-layout .top-panel, .grid-layout .entry-main, .grid-layout .entry-side { min-width: 0; }
+  .bill-fields, .bill-service-info, .bill-dates { min-width: 0; }
+  .form-grid > * { min-width: 0; }
+  .input-row { flex-wrap: wrap; }
+  .input-row input { min-width: 0; flex-basis: 100%; }
+  .wrap input:not([type="checkbox"]):not([type="file"]), .wrap select, .wrap textarea { font-size: 16px; }
+  .top-panel .jt-range input[type="month"] { font-size: 16px; }
+  .res-body .meter-input input { font-size: 19px; }
+  .meter-row { grid-template-columns: 32px minmax(0, 1fr) auto auto; }
+  .meter-row .meter-ico { grid-column: 1; grid-row: 1; }
+  .meter-row .meter-row-main { grid-column: 2 / -1; grid-row: 1; }
+  .meter-row [data-meter-dup] { grid-column: 2; grid-row: 2; justify-self: end; }
+  .meter-row [data-meter-edit] { grid-column: 3; grid-row: 2; }
+  .meter-row .meter-del { grid-column: 4; grid-row: 2; }
+  .meter-row .iconbtn, .meter-row .meter-del .iconbtn-del { width: 44px; height: 44px; }
+  html { scroll-padding-top: 80px; scroll-padding-bottom: calc(var(--tabbar-h) + var(--safe-b) + 24px); }
+}
+
+@media (max-width: 559px) {
+  .res-body .meter {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas: "name name" "input input" "prev diff";
+    gap: 10px 14px;
+  }
+  .res-body .meter-name { grid-area: name; justify-self: stretch; overflow-wrap: anywhere; }
+  .res-body .meter-input { grid-area: input; width: 100%; }
+  .res-body .meter-prev { grid-area: prev; align-items: flex-start; }
+  .res-body .meter-diff { grid-area: diff; align-items: flex-end; }
+  .res-body .meter-input input { width: 100%; min-height: 54px; }
+  .res-body .dup-note, .res-body .meter-error { grid-column: 1 / -1; }
+  .kv > div { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }
+  .backups li { grid-template-columns: minmax(0, 1fr) auto; }
+}
+
+@media (min-width: 960px) {
+  .grid-layout .top-panel { margin-bottom: 0; }
+  .grid-layout .entry-side {
+    display: grid;
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-content: start;
+    gap: 18px;
+  }
+  .grid-layout .finance-panel { min-height: 128px; }
+}
+

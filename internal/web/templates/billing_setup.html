@@ -1,0 +1,31 @@
+{{define "page"}}
+<link rel="stylesheet" href="/assets/billing.css?v={{.AssetVersion}}">
+<nav class="crumbs"><a href="/objects/{{.Object.ID}}/edit">{{.Object.Title}}</a><span>/</span>Документы арендатора</nav>
+<div class="page-head"><div><h1>Конструктор счёта и акта</h1><p class="muted">{{.Object.Title}}</p></div></div>
+<form class="bill-config" method="post" enctype="multipart/form-data" action="/objects/{{.Object.ID}}/billing?m={{.Month}}">
+<section class="panel form-section bill-stack"><label class="bill-check"><input type="checkbox" name="enabled" {{if .Settings.Config.Enabled}}checked{{end}}> Формировать счета и акты по этому объекту</label>
+</section><section class="panel form-section bill-stack"><h2>Стороны и реквизиты</h2>
+{{with .Settings.Config}}
+<label>Продавец / исполнитель<input name="seller" value="{{.Seller}}" maxlength="300"></label>
+<label>Реквизиты продавца<textarea name="bank" rows="5" maxlength="3000" placeholder="ИНН, адрес, банк и счета">{{.Bank}}</textarea></label>
+<label>Покупатель / заказчик<textarea name="buyer" rows="2" maxlength="1000">{{.Buyer}}</textarea></label>
+<label>Основание для акта<input name="basis" value="{{.Basis}}" maxlength="1000" placeholder="Договор, номер и дата"></label>
+<label>Текст акта<textarea name="act" rows="3" maxlength="3000">{{.Act}}</textarea></label>{{end}}
+</section><section class="panel form-section bill-stack"><h2>Услуги в счёте и акте</h2><div class="bill-checks">{{range .Services}}<label class="bill-check"><input type="checkbox" name="service" value="{{.ID}}" {{if $.Settings.Config.Selected .ID}}checked{{end}}>{{.Name}}</label>{{end}}</div>
+<label>Расчёт электроэнергии<select name="power_mode">
+<option value="monthly">Итого за месяц</option>
+<option value="with_advance" {{if .Settings.Config.PowerWithAdvance}}selected{{end}}>Счёт за предыдущий месяц + аванс за расчётный</option>
+</select></label></section>
+<section class="panel form-section bill-stack"><h2>Нумерация</h2>
+<label>Стартовый номер для объекта<input type="number" name="start" min="1" max="999999999" required value="{{.Settings.Config.Start}}" {{if .Settings.Issued}}readonly{{end}}></label>
+<p class="muted">Следующая пара документов · №{{printf "%05d" .Settings.Next}}</p>
+<h2>Общая подпись исполнителя</h2><p class="muted">Одна подпись для счетов и актов всех объектов.</p>
+{{if .Settings.Signature}}<img class="bill-sign" src="/objects/{{.Object.ID}}/billing/signature" alt="Текущая подпись">{{end}}
+<label>Изображение подписи<input type="file" accept="image/png,image/jpeg" name="signature"></label>
+</section><section class="panel form-section bill-stack"><h2>Письмо арендатору</h2>{{with .Settings.Config}}
+<label>Почта арендатора<input type="email" name="email" value="{{.Email}}" maxlength="250"></label>
+<label>Шаблон темы<input name="subject" value="{{.Subject}}" maxlength="500"></label>
+<label>Шаблон текста<textarea name="body" rows="4" maxlength="3000">{{.Body}}</textarea></label>
+<p class="muted">{объект} · {месяц} · {год} · {номер} · {сумма}</p>{{end}}
+<button class="btn btn-primary">Сохранить и открыть показания</button></section>
+</form>{{end}}

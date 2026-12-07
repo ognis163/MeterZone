@@ -131,7 +131,8 @@ func TestSaveReadings(t *testing.T) {
 	old := series[m.ID][now.String()]
 	next := old + 1.5
 
-	form := url.Values{"v_" + itoa(m.ID): {formatTest(next)}}
+	current, _ := st.ReadingsForMonth(1, now.String())
+	form := url.Values{"rev_" + itoa(m.ID): {current[m.ID].Revision}, "v_" + itoa(m.ID): {formatTest(next)}}
 	rr := request(t, h, http.MethodPost, "/o/1/readings?m="+now.String(), form, "http://example.com")
 	if rr.Code != http.StatusSeeOther {
 		t.Fatalf("код %d, тело: %s", rr.Code, rr.Body.String()[:min(400, rr.Body.Len())])
@@ -147,7 +148,8 @@ func TestSaveReadingsRejectsLowerValue(t *testing.T) {
 	now := model.PeriodOf(time.Now())
 	meters, _ := st.Meters(1, false)
 	m := meters[0]
-	form := url.Values{"v_" + itoa(m.ID): {"0,1"}}
+	current, _ := st.ReadingsForMonth(1, now.String())
+	form := url.Values{"rev_" + itoa(m.ID): {current[m.ID].Revision}, "v_" + itoa(m.ID): {"0,1"}}
 	rr := request(t, h, http.MethodPost, "/o/1/readings?m="+now.String(), form, "http://example.com")
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("код %d, ожидался 400", rr.Code)
@@ -199,10 +201,11 @@ func TestCreateObjectAndBackup(t *testing.T) {
 	before, _ := st.Objects(false)
 
 	form := url.Values{
-		"name":    {"Новый объект"},
-		"kind":    {"commercial"},
-		"address": {"ул. Примерная, 5"},
-		"owner":   {"ООО Тест"},
+		"create_key": {"2a11d7f5-01b3-4eaa-970b-b131de337e25"},
+		"name":       {"Новый объект"},
+		"kind":       {"commercial"},
+		"address":    {"ул. Примерная, 5"},
+		"owner":      {"ООО Тест"},
 	}
 	rr := request(t, h, http.MethodPost, "/objects/save", form, "http://example.com")
 	if rr.Code != http.StatusSeeOther {
@@ -220,6 +223,16 @@ func TestCreateObjectAndBackup(t *testing.T) {
 	list, _ := st.ListBackups(filepath.Join(filepath.Dir(st.Path()), "backups"))
 	if len(list) == 0 {
 		t.Fatal("резервная копия не создана")
+	}
+	name := list[0].Name
+	page := request(t, h, http.MethodGet, "/settings", nil, "").Body.String()
+	if !strings.Contains(page, `class="backup-name">Копия от `) || !strings.Contains(page, `action="/settings/restore/`+name+`"`) {
+		t.Fatal("ожидались понятное название копии и ссылка на исходный файл")
+	}
+	download := request(t, h, http.MethodGet, "/settings/backup/"+name, nil, "")
+	shortName := regexp.MustCompile(`^attachment; filename=MeterZone-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.db$`)
+	if download.Code != http.StatusOK || !shortName.MatchString(download.Header().Get("Content-Disposition")) {
+		t.Fatalf("скачивание копии: %d, %s", download.Code, download.Header().Get("Content-Disposition"))
 	}
 }
 
@@ -253,7 +266,7 @@ func TestChargesCSVExport(t *testing.T) {
 	if !strings.Contains(rr.Header().Get("Content-Type"), "text/csv") {
 		t.Fatalf("Content-Type = %q", rr.Header().Get("Content-Type"))
 	}
-	if !strings.Contains(rr.Body.String(), "Лицевой счёт") {
+	if !strings.Contains(rr.Body.String(), "Номер счёта") {
 		t.Fatal("нет заголовка начислений")
 	}
 }

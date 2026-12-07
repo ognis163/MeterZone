@@ -1,0 +1,36 @@
+{{define "page"}}
+<link rel="stylesheet" href="/assets/billing.css?v={{.AssetVersion}}">
+<div class="bill-config">
+  <div><a class="btn btn-ghost" href="{{.Path}}">← Назад к счёту и акту</a></div>
+  <div class="page-head">
+    <div>
+      <h1>Редактирование счёта и акта №{{.Doc.Number}}</h1>
+      <p class="muted">После сохранения проверьте документы и отправьте исправленный комплект получателю повторно.</p>
+    </div>
+  </div>
+  <form method="post" class="panel form-section bill-stack">
+    <input type="hidden" name="revision" value="{{.Revision}}">
+    <label class="field-short">Дата документов<input name="date" value="{{.Doc.Date}}" placeholder="ДД.ММ.ГГГГ" required></label>
+    <div class="form-grid">
+      <label>Исполнитель<textarea name="seller" rows="4">{{.Doc.Seller}}</textarea></label>
+      <label>Заказчик<textarea name="buyer" rows="4">{{.Doc.Buyer}}</textarea></label>
+    </div>
+    <label>Банк и реквизиты<textarea name="bank" rows="4">{{.Doc.Bank}}</textarea></label>
+    <label>Основание<textarea name="basis">{{.Doc.Basis}}</textarea></label>
+    <label>Текст акта<textarea name="act" rows="4">{{.Doc.Act}}</textarea></label>
+    {{range .Doc.Lines}}
+    <fieldset>
+      <legend>{{.Name}} {{.Period}}</legend>
+      <div class="form-grid">
+        <label>Количество, {{.Unit}}<input name="qty_{{.ID}}" inputmode="decimal" value="{{.Quantity}}" required></label>
+        <label>Сумма, ₽<input name="amt_{{.ID}}" inputmode="decimal" value="{{.Amount}}" required></label>
+      </div>
+    </fieldset>
+    {{end}}
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Сохранить счёт и акт</button>
+      <a class="btn btn-ghost" href="{{.Path}}">Отмена</a>
+    </div>
+  </form>
+</div>
+{{end}}

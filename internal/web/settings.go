@@ -1,9 +1,14 @@
 package web
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/google/uuid"
+	"indextro/internal/report"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,18 +23,20 @@ import (
 )
 
 type settingsPageData struct {
+	ImportKey string
 	Base
-	Stats              store.Stats
-	Backups            []store.Backup
-	BackupsSize        int64
-	BackupDir          string
-	DBPath             string
-	Port               int
-	PortLocked         bool
-	Uptime             string
-	Imported           *store.ImportStats
-	Timezone           string
-	SMTP               smtpView
+	Stats       store.Stats
+	Backups     []store.Backup
+	BackupsSize int64
+	BackupDir   string
+	DBPath      string
+	Port        int
+	PortLocked  bool
+	Uptime      string
+	Imported    *store.ImportStats
+	Timezone    string
+	SMTP        smtpView
+
 	BackupEmailEnabled bool
 	BackupEmail        string
 }
@@ -44,18 +51,19 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	base := s.base("Настройки", "settings")
 	base.Flash = s.flash(r)
 	s.withObjectContext(w, r, &base, 0, "/")
-	data := settingsPageData{
-		Base:               base,
-		Stats:              stats,
-		Backups:            backups,
-		BackupsSize:        size,
-		BackupDir:          s.BackupDir,
-		DBPath:             s.Store.Path(),
-		Port:               s.Port,
-		PortLocked:         portLocked(),
-		Uptime:             humanUptime(time.Since(s.Started)),
-		Timezone:           timezoneLabel(s.Loc),
-		SMTP:               smtpToView(s.loadSMTP()),
+	data := settingsPageData{ImportKey: uuid.NewString(),
+		Base:        base,
+		Stats:       stats,
+		Backups:     backups,
+		BackupsSize: size,
+		BackupDir:   s.BackupDir,
+		DBPath:      s.Store.Path(),
+		Port:        s.Port,
+		PortLocked:  portLocked(),
+		Uptime:      humanUptime(time.Since(s.Started)),
+		Timezone:    timezoneLabel(s.Loc),
+		SMTP:        smtpToView(s.loadSMTP()),
+
 		BackupEmailEnabled: s.Store.Setting("backup_email_enabled", "") == "1",
 		BackupEmail:        s.Store.Setting("backup_email", ""),
 	}
@@ -102,7 +110,7 @@ func (s *Server) handleBackupNow(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleBackupEmailSave(w http.ResponseWriter, r *http.Request) {
 	enabled := r.FormValue("backup_email_enabled") == "1"
 	email := strings.TrimSpace(r.FormValue("backup_email"))
-	if enabled && !validEmail(email) {
+	if enabled && (email == "" || !validEmail(email)) {
 		s.settingsError(w, r, "Укажите корректный адрес для резервных копий.")
 		return
 	}
@@ -110,12 +118,8 @@ func (s *Server) handleBackupEmailSave(w http.ResponseWriter, r *http.Request) {
 	if enabled {
 		flag = "1"
 	}
-	if err := s.Store.SetSetting("backup_email_enabled", flag); err != nil {
-		s.settingsError(w, r, "Не удалось сохранить настройку.")
-		return
-	}
-	if err := s.Store.SetSetting("backup_email", email); err != nil {
-		s.settingsError(w, r, "Не удалось сохранить адрес.")
+	if _, err := s.Store.DB().Exec(`INSERT INTO settings(key,value) VALUES ('backup_email_enabled',?), ('backup_email',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, flag, email); err != nil {
+		s.settingsError(w, r, "Не удалось сохранить настройки копий.")
 		return
 	}
 	s.redirect(w, r, "/settings?ok=backupmail#backup")
@@ -134,7 +138,7 @@ func (s *Server) handleBackupDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": backupExportName(name)}))
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 	http.ServeFile(w, r, full)
 }
@@ -159,7 +163,13 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseMultipartForm(64 << 20); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, (64<<20)+(1<<20))
+	if err := r.ParseMultipartForm(1 << 20); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "Файл больше 64 МБ.", http.StatusRequestEntityTooLarge)
+			return
+		}
 		s.settingsError(w, r, "Файл слишком большой или форма повреждена.")
 		return
 	}
@@ -170,7 +180,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 	if header.Size > 64<<20 {
-		s.settingsError(w, r, "Файл больше 64 МБ.")
+		http.Error(w, "Файл больше 64 МБ.", http.StatusRequestEntityTooLarge)
 		return
 	}
 	tmp, err := os.CreateTemp("", "meterzone-import-*.db")
@@ -189,7 +199,15 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		s.settingsError(w, r, "Не удалось сохранить файл.")
 		return
 	}
-	stats, err := s.Store.ImportLegacy(tmpName)
+	copyKey := ""
+	if r.PostFormValue("duplicate") == "1" {
+		copyKey = r.PostFormValue("import_key")
+		if _, err := uuid.Parse(copyKey); err != nil {
+			s.settingsError(w, r, "Обновите форму для повторного импорта.")
+			return
+		}
+	}
+	stats, err := s.Store.ImportLegacyCopy(tmpName, copyKey)
 	if err != nil {
 		s.settingsError(w, r, "Импорт не выполнен: "+err.Error())
 		return
@@ -202,17 +220,18 @@ func (s *Server) settingsError(w http.ResponseWriter, r *http.Request, msg strin
 	base.Error = msg
 	s.withObjectContext(w, r, &base, 0, "/")
 	backups, _ := s.Store.ListBackups(s.BackupDir)
-	s.render(w, http.StatusBadRequest, "settings", settingsPageData{
-		Base:               base,
-		Stats:              s.Store.Stats(),
-		Backups:            backups,
-		BackupDir:          s.BackupDir,
-		DBPath:             s.Store.Path(),
-		Port:               s.Port,
-		PortLocked:         portLocked(),
-		Uptime:             humanUptime(time.Since(s.Started)),
-		Timezone:           timezoneLabel(s.Loc),
-		SMTP:               smtpToView(s.loadSMTP()),
+	s.render(w, http.StatusBadRequest, "settings", settingsPageData{ImportKey: uuid.NewString(),
+		Base:       base,
+		Stats:      s.Store.Stats(),
+		Backups:    backups,
+		BackupDir:  s.BackupDir,
+		DBPath:     s.Store.Path(),
+		Port:       s.Port,
+		PortLocked: portLocked(),
+		Uptime:     humanUptime(time.Since(s.Started)),
+		Timezone:   timezoneLabel(s.Loc),
+		SMTP:       smtpToView(s.loadSMTP()),
+
 		BackupEmailEnabled: s.Store.Setting("backup_email_enabled", "") == "1",
 		BackupEmail:        s.Store.Setting("backup_email", ""),
 	})
@@ -235,7 +254,7 @@ func (s *Server) handleSMTPSave(w http.ResponseWriter, r *http.Request) {
 		From:     strings.TrimSpace(r.PostFormValue("from")),
 		FromName: strings.TrimSpace(r.PostFormValue("from_name")),
 		TLS:      r.PostFormValue("tls"),
-		Password: old.Password,
+		Password: old.Password, SecretFile: old.SecretFile,
 	}
 	if v := strings.TrimSpace(r.PostFormValue("port")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
@@ -350,16 +369,14 @@ func (s *Server) handleExportCSV(w http.ResponseWriter, r *http.Request) {
 	cw.Comma = ';'
 	cw.Write([]string{"Объект", "Адрес", "Собственник", "Прибор", "Заводской номер",
 		"Ресурс", "Период", "Показания", "Расход"})
-	last := map[string]float64{}
 	for _, e := range rows {
-		key := e.Object + "|" + e.Meter + "|" + e.Serial + "|" + e.Resource
-		cons := ""
-		if prev, ok := last[key]; ok {
-			if e.Value >= prev {
-				cons = model.FormatValue(model.Round3(e.Value - prev))
-			}
+		if !report.Scoped(model.Resource(e.Resource), scopeParam(r)) || (e.IsSub && r.URL.Query().Has("dup") && r.URL.Query().Get("dup") != "true" && r.URL.Query().Get("dup") != "1") {
+			continue
 		}
-		last[key] = e.Value
+		cons := ""
+		if e.Previous != nil && e.Value >= *e.Previous {
+			cons = model.FormatValue(model.Round3(e.Value - *e.Previous))
+		}
 		cw.Write([]string{
 			e.Object, e.Address, e.Owner, e.Meter, e.Serial,
 			model.Resource(e.Resource).Label(), e.Period,
@@ -388,12 +405,30 @@ func (s *Server) handleExportChargesCSV(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	scope := scopeValue(r)
-	grid, err := s.Store.MoneyGridIn(obj.ID, from, to)
+	invoices, err := s.Store.BillingJournal(obj.ID, from, to)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "Ошибка", "Не удалось выгрузить начисления.")
 		return
 	}
 
+	var records [][]string
+	for i := len(invoices) - 1; i >= 0; i-- {
+		invoice := invoices[i]
+		for _, line := range invoice.ScopedLines(scope) {
+			amount := invoice.AmountsFor(line)
+			charged, received := float64(amount.Charged)/100, float64(amount.Received)/100
+			advance, regular := 0.0, charged
+			if line.ID == "power_advance" {
+				advance, regular = charged, 0
+			}
+			name := line.Name
+			if line.Period != "" {
+				name += " за " + line.Period
+			}
+			records = append(records, []string{obj.Title(), obj.Address, obj.Owner, invoice.Label, invoice.Number, name,
+				model.FormatValue(advance), model.FormatValue(regular), model.FormatValue(charged), model.FormatValue(received), model.FormatValue(float64(amount.Charged-amount.Received) / 100)})
+		}
+	}
 	name := "Начисления — " + objectPlace(obj) + " — " +
 		periodRangeText(from.String(), to.String()) + ".csv"
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
@@ -401,31 +436,26 @@ func (s *Server) handleExportChargesCSV(w http.ResponseWriter, r *http.Request) 
 	w.Write([]byte{0xEF, 0xBB, 0xBF})
 	cw := csv.NewWriter(w)
 	cw.Comma = ';'
-	cw.Write([]string{"Объект", "Адрес", "Собственник", "Период", "Лицевой счёт",
-		"Аванс", "Счёт", "Итого", "Оплачено", "К оплате"})
-	for p := from; !p.After(to); p = p.Next() {
-		for _, acc := range scopeAccounts(scope) {
-			rec := grid[p.String()][acc]
-			cw.Write([]string{
-				obj.Title(), obj.Address, obj.Owner, p.Label(), acc.Short(),
-				model.FormatValue(model.Round2(rec.AdvanceSum)),
-				model.FormatValue(model.Round2(rec.InvoiceSum)),
-				model.FormatValue(model.Round2(rec.Total())),
-				model.FormatValue(model.Round2(rec.Paid())),
-				model.FormatValue(model.Round2(rec.Due())),
-			})
-		}
+	cw.Write([]string{"Объект", "Адрес", "Собственник", "Период", "Номер счёта", "Услуга", "Аванс", "Счёт", "Итого", "Оплачено", "К оплате"})
+	for _, record := range records {
+		cw.Write(record)
 	}
 	cw.Flush()
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	var ready int
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := s.Store.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM readings) + EXISTS(SELECT 1 FROM meters) + EXISTS(SELECT 1 FROM objects) + EXISTS(SELECT 1 FROM billing_packages) + EXISTS(SELECT 1 FROM settings)`).Scan(&ready); err != nil {
+		writeJSON(w, 503, map[string]any{"ok": false, "version": s.Version})
+		return
+	}
 	json.NewEncoder(w).Encode(map[string]any{
 		"ok":      true,
 		"version": s.Version,
 		"uptime":  time.Since(s.Started).Round(time.Second).String(),
-		"db":      s.Store.Path(),
 	})
 }
 

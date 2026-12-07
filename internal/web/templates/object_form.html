@@ -19,6 +19,7 @@
     <p class="muted">{{kindLabel .Object.Kind}}{{if .Object.Address}} · {{.Object.Address}}{{end}}</p>
   </div>
   <div class="page-actions object-actions">
+    <a class="btn btn-primary" href="/objects/{{.Object.ID}}/billing">Формирование счетов и актов</a>
     {{if .Object.Archived}}
     <form method="post" action="/objects/save">
       <input type="hidden" name="id" value="{{.Object.ID}}">
@@ -51,6 +52,7 @@
 <div class="object-page">
   <div class="object-main">
     <form method="post" action="/objects/save" id="object-form" class="object-form" data-object-form>
+  {{if .IsNew}}<input type="hidden" name="create_key" value="{{.CreateKey}}">{{end}}
       {{if not .IsNew}}<input type="hidden" name="id" value="{{.Object.ID}}">{{end}}
 
       <section class="panel form-section">
@@ -59,9 +61,9 @@
         </div>
         <div class="form-grid">
           <div class="field span-2">
-            <label for="name">Название</label>
+            <label for="name">Название объекта с городом</label>
             <input id="name" type="text" name="name" value="{{.Object.Name}}" maxlength="120"
-                   placeholder="Например, Дом или магазин" autocomplete="off">
+                   placeholder="Например, Самара, Гагарина 42" autocomplete="off">
           </div>
           <div class="field">
             <label for="kind">Тип</label>
@@ -148,7 +150,7 @@
           <li class="meter-row {{if .Archived}}is-archived{{end}}"
               data-resource="{{.Resource}}" data-label="{{.Label}}" data-brand="{{.Brand}}" data-serial="{{.Serial}}"
               data-start="{{fmtInput .StartValue}}" data-installed="{{.InstalledOn}}" data-parent="{{.ParentID}}"
-              data-finance="{{.FinanceModeValue}}" data-sort="{{.Sort}}">
+              data-replaces="{{.ReplacesID}}" data-sort="{{.Sort}}">
             <span class="meter-ico">
               {{if .Resource.IsWater}}{{template "icon-drop"}}{{else}}{{template "icon-bolt"}}{{end}}
             </span>
@@ -159,7 +161,7 @@
                 {{if .Archived}}<span class="badge">архив</span>{{end}}
               </span>
               <span class="meter-row-sub">
-                {{.Resource.Label}}{{if .Detail}} · {{.Detail}}{{end}}{{if .StartValue}} · старт {{fmtVal .StartValue}}{{end}}
+                {{.Resource.Label}}{{if .Detail}} · {{.Detail}}{{end}}{{if .ReplacesName}} · Заменяет {{.ReplacesName}}{{end}}{{if .StartValue}} · старт {{fmtVal .StartValue}}{{end}}
               </span>
             </span>
             {{/* Дублирующий добавляется здесь же, в карточке объекта: открываем
@@ -193,6 +195,7 @@
             <div class="meter-inline-actions">
               <button class="btn btn-primary" type="submit" data-meter-save>Добавить прибор</button>
               <button class="btn btn-ghost" type="button" data-meter-cancel>Отмена</button>
+              <button class="btn btn-ghost" type="submit" data-meter-archive formnovalidate hidden>Снять с учёта</button>
             </div>
           </form>
         </div>

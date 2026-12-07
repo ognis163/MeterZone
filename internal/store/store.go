@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -18,15 +19,21 @@ import (
 
 // Store — обёртка над SQLite с одним соединением (роутер, мало памяти).
 type Store struct {
-	db   *sql.DB
-	path string
-	loc  *time.Location
+	backupOwner string
+	backupMu    sync.Mutex
+	billingMu   sync.Mutex
+	db          *sql.DB
+	path        string
+	loc         *time.Location
 }
 
 // ErrNotFound возвращается, когда запись не найдена.
 var ErrNotFound = errors.New("запись не найдена")
 
-const schemaVersion = 6
+var ErrMeterReplacement = errors.New("Выберите архивный прибор того же объекта и ресурса. Проверьте, что для него ещё нет замены и он не входит в цепочку последующих замен.")
+var ErrMeterHasSuccessor = errors.New("Этот прибор уже заменён. Сохраните его в архиве с прежним ресурсом.")
+
+const schemaVersion = 11
 
 // Open открывает базу, применяет схему и проверяет целостность.
 func Open(path string, loc *time.Location) (*Store, error) {
@@ -59,7 +66,15 @@ func Open(path string, loc *time.Location) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("подключение к базе: %w", err)
 	}
+	if err := s.backupBeforeUpgrade(); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.db.QueryRow("SELECT value FROM settings WHERE key='backup_owner'").Scan(&s.backupOwner); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -147,11 +162,12 @@ func (s *Store) migrate() error {
 		return fmt.Errorf("миграция: %w", err)
 	}
 	defer tx.Rollback()
-	for _, q := range schema {
+	for _, q := range append(schema, billingSchema...) {
 		if _, err := tx.Exec(q); err != nil {
 			return fmt.Errorf("миграция: %w", err)
 		}
 	}
+	hadFinanceFlag := tableHasColumn(tx, "objects", "finance_enabled")
 	// Колонки, добавленные во второй версии. Повторный ALTER безвреден:
 	// ошибка «duplicate column» просто игнорируется.
 	for _, q := range []string{
@@ -170,12 +186,21 @@ func (s *Store) migrate() error {
 		_, _ = tx.Exec(`ALTER TABLE meters ADD COLUMN finance_enabled INTEGER NOT NULL DEFAULT 0`)
 		_, _ = tx.Exec(`UPDATE meters SET finance_enabled = 1 WHERE object_id IN (SELECT id FROM objects WHERE finance_enabled = 1)`)
 	}
+	if !tableHasColumn(tx, "meters", "replaces_id") {
+		if _, err := tx.Exec(`ALTER TABLE meters ADD COLUMN replaces_id INTEGER REFERENCES meters(id) ON DELETE SET NULL`); err != nil {
+			return fmt.Errorf("миграция замен приборов: %w", err)
+		}
+	}
+	if _, err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_meters_replaces ON meters(replaces_id) WHERE replaces_id IS NOT NULL`); err != nil {
+		return fmt.Errorf("индекс замен приборов: %w", err)
+	}
 	if !tableHasColumn(tx, "meters", "finance_mode") {
 		_, _ = tx.Exec(`ALTER TABLE meters ADD COLUMN finance_mode TEXT NOT NULL DEFAULT ''`)
 		_, _ = tx.Exec(`UPDATE meters SET finance_mode = CASE WHEN finance_enabled = 1 THEN 'both' ELSE 'none' END`)
 	}
-	_, _ = tx.Exec(`UPDATE OR IGNORE money SET account = 'water_cold' WHERE account = 'water'`)
-	_, _ = tx.Exec(`DELETE FROM money WHERE account = 'water'`)
+	if _, err := tx.Exec(`UPDATE money SET account='water_cold' WHERE account='water'`); err != nil {
+		return fmt.Errorf("преобразование старых счетов воды остановлено. Проверьте совпадающие счета water и water_cold: %w", err)
+	}
 	hasAdvance := tableHasColumn(tx, "money", "advance")
 	if !hasAdvance {
 		_, _ = tx.Exec(`ALTER TABLE money ADD COLUMN advance REAL NOT NULL DEFAULT 0`)
@@ -194,13 +219,18 @@ func (s *Store) migrate() error {
 	_, _ = tx.Exec(`UPDATE money SET advance_paid = 0 WHERE advance = 0`)
 	_, _ = tx.Exec(`UPDATE money SET paid_flag = 0 WHERE charged = 0`)
 	// Старые объекты, у которых уже есть начисления, оставляем с включённым финучётом.
-	_, _ = tx.Exec(`UPDATE objects SET finance_enabled = 1 WHERE id IN (SELECT DISTINCT object_id FROM money)`)
+	if !hadFinanceFlag {
+		_, _ = tx.Exec(`UPDATE objects SET finance_enabled = 1 WHERE id IN (SELECT DISTINCT object_id FROM money)`)
+	}
 	var version int
 	_ = tx.QueryRow("PRAGMA user_version").Scan(&version)
 	if version < schemaVersion {
 		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 			return fmt.Errorf("миграция: %w", err)
 		}
+	}
+	if err := s.upgradeAccounting(tx); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -292,21 +322,18 @@ func (s *Store) Object(id int64) (model.Object, error) {
 }
 
 // SaveObject создаёт или обновляет объект.
-func (s *Store) SaveObject(o *model.Object) error {
+func (s *Store) SaveObject(o *model.Object) error { return s.SaveObjectOnce(o, "") }
+func (s *Store) SaveObjectOnce(o *model.Object, key string) error {
 	if o.Kind == "" {
 		o.Kind = model.KindHouse
 	}
 	if o.ID == 0 {
-		res, err := s.db.Exec(`INSERT INTO objects (name, kind, address, owner, account_water, account_energy,
-			email_water, email_energy, finance_enabled, note, archived, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		err := s.db.QueryRow(`INSERT INTO objects (name, kind, address, owner, account_water, account_energy,
+			email_water, email_energy, finance_enabled, note, archived, created_at,create_key)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,NULLIF(?,'')) ON CONFLICT(create_key) DO UPDATE SET create_key=excluded.create_key RETURNING id`,
 			o.Name, o.Kind, o.Address, o.Owner, o.AccountWater, o.AccountEnergy,
 			o.EmailWater, o.EmailEnergy, boolInt(o.FinanceEnabled), o.Note,
-			boolInt(o.Archived), time.Now().In(s.loc).Format(time.RFC3339))
-		if err != nil {
-			return err
-		}
-		o.ID, err = res.LastInsertId()
+			boolInt(o.Archived), time.Now().In(s.loc).Format(time.RFC3339), key).Scan(&o.ID)
 		return err
 	}
 	_, err := s.db.Exec(`UPDATE objects SET name=?, kind=?, address=?, owner=?, account_water=?,
@@ -323,12 +350,25 @@ func (s *Store) ArchiveObject(id int64) error {
 }
 
 // DeleteObject удаляет объект вместе с приборами и показаниями.
-func (s *Store) DeleteObject(id int64) error {
+func (s *Store) DeleteObject(id int64) error { return s.deleteObject(id, nil) }
+
+func (s *Store) DeleteObjectReviewed(id int64, token string) error { return s.deleteObject(id, &token) }
+
+func (s *Store) deleteObject(id int64, token *string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if token != nil {
+		impact, err := objectImpact(tx, id)
+		if err != nil {
+			return err
+		}
+		if impact.Token() != *token {
+			return ErrImpactChanged
+		}
+	}
 	if _, err := tx.Exec(`DELETE FROM readings WHERE meter_id IN (SELECT id FROM meters WHERE object_id = ?)`, id); err != nil {
 		return err
 	}
@@ -343,10 +383,11 @@ func (s *Store) DeleteObject(id int64) error {
 
 // ---------------------------------------------------------------- приборы
 
+const meterSelect = `SELECT id, object_id, resource, label, brand, serial, start_value, installed_on, parent_id, finance_enabled, finance_mode, archived, sort, previous_serial, replaced_at, "offset", offset_set, COALESCE(replaces_id, 0) FROM meters`
+
 // Meters возвращает приборы объекта.
 func (s *Store) Meters(objectID int64, includeArchived bool) ([]model.Meter, error) {
-	q := `SELECT id, object_id, resource, label, brand, serial, start_value, installed_on, parent_id, finance_enabled, finance_mode, archived, sort, previous_serial, replaced_at, "offset", offset_set
-		FROM meters WHERE object_id = ?`
+	q := meterSelect + ` WHERE object_id = ?`
 	if !includeArchived {
 		q += ` AND archived = 0`
 	}
@@ -368,6 +409,18 @@ func (s *Store) Meters(objectID int64, includeArchived bool) ([]model.Meter, err
 		return nil, err
 	}
 	sortMeters(out)
+	if includeArchived {
+		byID := make(map[int64]*model.Meter, len(out))
+		for i := range out {
+			byID[out[i].ID] = &out[i]
+		}
+		for i := range out {
+			if old := byID[out[i].ReplacesID]; old != nil {
+				old.ReplacedByID = out[i].ID
+				out[i].ReplacesName = old.LabelShort()
+			}
+		}
+	}
 	return out, nil
 }
 
@@ -394,7 +447,7 @@ func scanMeter(r rowScanner) (model.Meter, error) {
 	var offsetSet int
 	err := r.Scan(&m.ID, &m.ObjectID, &m.Resource, &m.Label, &m.Brand, &m.Serial,
 		&m.StartValue, &m.InstalledOn, &m.ParentID, &finance, &m.FinanceMode, &archived, &m.Sort,
-		&m.PreviousSerial, &m.ReplacedAt, &m.Offset, &offsetSet)
+		&m.PreviousSerial, &m.ReplacedAt, &m.Offset, &offsetSet, &m.ReplacesID)
 	m.Archived = archived != 0
 	m.FinanceEnabled = finance != 0
 	m.OffsetSet = offsetSet != 0
@@ -403,8 +456,7 @@ func scanMeter(r rowScanner) (model.Meter, error) {
 
 // Meter возвращает прибор по id.
 func (s *Store) Meter(id int64) (model.Meter, error) {
-	row := s.db.QueryRow(`SELECT id, object_id, resource, label, brand, serial, start_value, installed_on, parent_id, finance_enabled, finance_mode, archived, sort, previous_serial, replaced_at, "offset", offset_set
-		FROM meters WHERE id = ?`, id)
+	row := s.db.QueryRow(meterSelect+` WHERE id = ?`, id)
 	m, err := scanMeter(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.Meter{}, ErrNotFound
@@ -417,22 +469,64 @@ func (s *Store) SaveMeter(m *model.Meter) error {
 	if !model.ValidResource(string(m.Resource)) {
 		return fmt.Errorf("неизвестный ресурс")
 	}
-	if m.ID == 0 {
-		res, err := s.db.Exec(`INSERT INTO meters (object_id, resource, label, brand, serial, start_value, installed_on, parent_id, finance_enabled, finance_mode, archived, sort, previous_serial, replaced_at, "offset", offset_set)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			m.ObjectID, m.Resource, m.Label, m.Brand, m.Serial, m.StartValue, m.InstalledOn,
-			m.ParentID, boolInt(m.FinanceEnabled), m.FinanceModeValue(), boolInt(m.Archived), m.Sort, m.PreviousSerial, m.ReplacedAt, m.Offset, boolInt(m.OffsetSet))
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if m.ReplacesID != 0 {
+		var valid bool
+		err := tx.QueryRow(`WITH RECURSIVE history(id) AS (
+			SELECT ? UNION SELECT m.replaces_id FROM meters m JOIN history h ON m.id = h.id WHERE m.replaces_id IS NOT NULL
+		) SELECT EXISTS (SELECT 1 FROM meters WHERE id = ? AND archived = 1 AND object_id = ? AND resource = ?)
+			AND NOT EXISTS (SELECT 1 FROM meters WHERE replaces_id = ? AND id <> ?)
+			AND NOT EXISTS (SELECT 1 FROM history WHERE id = ?)`,
+			m.ReplacesID, m.ReplacesID, m.ObjectID, m.Resource, m.ReplacesID, m.ID, m.ID).Scan(&valid)
 		if err != nil {
 			return err
 		}
-		m.ID, err = res.LastInsertId()
+		if !valid {
+			return ErrMeterReplacement
+		}
+	}
+	if m.ID == 0 {
+		res, err := tx.Exec(`INSERT INTO meters (object_id, resource, label, brand, serial, start_value, installed_on, parent_id, finance_enabled, finance_mode, archived, sort, previous_serial, replaced_at, "offset", offset_set, replaces_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0))`,
+			m.ObjectID, m.Resource, m.Label, m.Brand, m.Serial, m.StartValue, m.InstalledOn,
+			m.ParentID, boolInt(m.FinanceEnabled), m.FinanceModeValue(), boolInt(m.Archived), m.Sort, m.PreviousSerial, m.ReplacedAt, m.Offset, boolInt(m.OffsetSet), m.ReplacesID)
+		if err != nil {
+			return err
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		m.ID = id
+		return nil
+	}
+	var invalidSuccessor bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM meters WHERE replaces_id = ? AND (? = 0 OR resource <> ?))`, m.ID, boolInt(m.Archived), m.Resource).Scan(&invalidSuccessor); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`UPDATE meters SET resource=?, label=?, brand=?, serial=?, start_value=?,
-		installed_on=?, parent_id=?, finance_enabled=?, finance_mode=?, archived=?, sort=?, previous_serial=?, replaced_at=?, "offset"=?, offset_set=? WHERE id=?`,
+	if invalidSuccessor {
+		return ErrMeterHasSuccessor
+	}
+	res, err := tx.Exec(`UPDATE meters SET resource=?, label=?, brand=?, serial=?, start_value=?,
+		installed_on=?, parent_id=?, finance_enabled=?, finance_mode=?, archived=?, sort=?, previous_serial=?, replaced_at=?, "offset"=?, offset_set=?, replaces_id=NULLIF(?, 0) WHERE id=? AND object_id=?`,
 		m.Resource, m.Label, m.Brand, m.Serial, m.StartValue, m.InstalledOn,
-		m.ParentID, boolInt(m.FinanceEnabled), m.FinanceModeValue(), boolInt(m.Archived), m.Sort, m.PreviousSerial, m.ReplacedAt, m.Offset, boolInt(m.OffsetSet), m.ID)
-	return err
+		m.ParentID, boolInt(m.FinanceEnabled), m.FinanceModeValue(), boolInt(m.Archived), m.Sort, m.PreviousSerial, m.ReplacedAt, m.Offset, boolInt(m.OffsetSet), m.ReplacesID, m.ID, m.ObjectID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
 }
 
 // ReadingsAfter возвращает периоды с показаниями начиная с периода from
@@ -467,24 +561,8 @@ func (s *Store) ArchiveMeter(id int64) error {
 	return err
 }
 
-// DeleteMeter убирает прибор, сохраняя введённые показания: они остаются
-// в истории объекта. Суб-счётчики удалённого прибора становятся самостоятельными.
-func (s *Store) DeleteMeter(id int64) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE meters SET parent_id = 0 WHERE parent_id = ?`, id); err != nil {
-		return err
-	}
-	// Показания остаются: прибор помечается архивным, чтобы история
-	// отображалась в журнале, отчётах и ведомости как неактивная.
-	if _, err := tx.Exec(`UPDATE meters SET archived = 1 WHERE id = ?`, id); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
+// DeleteMeter архивирует прибор вместе с его историческими связями.
+func (s *Store) DeleteMeter(id int64) error { return s.ArchiveMeter(id) }
 
 // ---------------------------------------------------------------- показания
 
@@ -529,6 +607,7 @@ func (s *Store) ReadingsForMonth(objectID int64, period string) (map[int64]model
 		if err := rows.Scan(&r.MeterID, &r.Period, &r.Value, &r.Note, &updated); err != nil {
 			return nil, err
 		}
+		r.Revision = updated
 		r.UpdatedAt = parseTime(updated)
 		out[r.MeterID] = r
 	}

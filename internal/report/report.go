@@ -235,25 +235,15 @@ func (od ObjectData) OwnDiff(m model.Meter, p model.Period) (float64, bool) {
 	return model.Round3(curr - prev), true
 }
 
-// MeterResetAllows сообщает, что в этом месяце прибор заменён. Счётчик
-// новый: в месяце замены и в следующем за ним допустимы показания меньше
-// предыдущих. Месяц замены запоминается при смене заводского номера.
-func MeterResetAllows(m model.Meter, p model.Period) bool {
-	if m.PreviousSerial == "" || m.Serial == "" || strings.EqualFold(m.PreviousSerial, m.Serial) {
-		return false
-	}
-	at, err := model.ParsePeriod(m.ReplacedAt)
-	if err != nil {
-		return false
-	}
-	return p == at || p == at.Next()
-}
-
 // PrevReadingBase — предыдущее показание; если его нет, базой служит
 // начальное показание прибора (или снятое при замене).
 func PrevReadingBase(m model.Meter, series map[string]float64, p model.Period) (float64, model.Period, bool) {
 	prev, prevP, hasPrev := PrevReading(series, p)
-	if !hasPrev && m.StartValue > 0 {
+	at, err := model.ParsePeriod(m.ReplacedAt)
+	if err == nil && m.PreviousSerial != "" && m.Serial != "" && !strings.EqualFold(m.PreviousSerial, m.Serial) && !p.Before(at) && (!hasPrev || prevP.Before(at)) {
+		return m.StartValue, model.Period{}, true
+	}
+	if !hasPrev && (m.StartValue > 0 || m.ReplacesID != 0) {
 		return m.StartValue, model.Period{}, true
 	}
 	return prev, prevP, hasPrev
@@ -397,6 +387,31 @@ func sectionIndex(rep *Month, r model.Resource) int {
 	return len(rep.Sections) - 1
 }
 
+// SupersededReadings отмечает отсчёты, которые в том же месяце сменил следующий прибор.
+func (od ObjectData) SupersededReadings() map[string]map[int64]bool {
+	// В месяц замены обе разности входят в расход, а на конец месяца
+	// действует отсчёт последнего расчётного прибора с показанием.
+	previous := make(map[int64]int64)
+	for _, m := range od.Meters {
+		previous[m.ID] = m.ReplacesID
+	}
+	superseded := make(map[string]map[int64]bool)
+	for _, m := range od.Meters {
+		if m.IsSub() || m.ReplacesID == 0 {
+			continue
+		}
+		for period := range od.Readings[m.ID] {
+			if superseded[period] == nil {
+				superseded[period] = make(map[int64]bool)
+			}
+			for id := m.ReplacesID; id != 0 && !superseded[period][id]; id = previous[id] {
+				superseded[period][id] = true
+			}
+		}
+	}
+	return superseded
+}
+
 // RangeReport собирает ведомость за период [from, to].
 func RangeReport(od ObjectData, from, to model.Period, scope string, now time.Time) Range {
 	rep := Range{
@@ -441,6 +456,7 @@ func RangeReport(od ObjectData, from, to model.Period, scope string, now time.Ti
 	totals := map[int64]float64{}
 	hasTotals := map[int64]bool{}
 	lastVals := map[int64]MeterTotal{}
+	superseded := od.SupersededReadings()
 
 	for _, m := range meters {
 		series := od.Readings[m.ID]
@@ -474,7 +490,7 @@ func RangeReport(od ObjectData, from, to model.Period, scope string, now time.Ti
 				a = &agg{}
 				cells[key][m.Resource] = a
 			}
-			if hasRead {
+			if hasRead && !superseded[key][m.ID] {
 				a.reading = model.Round3(a.reading + read)
 				a.hasReading = true
 			}

@@ -13,13 +13,14 @@ import (
 
 // smtpSettings — настройки почты, которые хранятся в базе.
 type smtpSettings struct {
-	Host     string `json:"host"`
-	Port     int    `json:"port"`
-	User     string `json:"user"`
-	Password string `json:"password"`
-	From     string `json:"from"`
-	FromName string `json:"from_name"`
-	TLS      string `json:"tls"`
+	Host       string `json:"host"`
+	Port       int    `json:"port"`
+	User       string `json:"user"`
+	Password   string `json:"-"`
+	SecretFile string `json:"secret_file,omitempty"`
+	From       string `json:"from"`
+	FromName   string `json:"from_name"`
+	TLS        string `json:"tls"`
 }
 
 func defaultSMTP() smtpSettings {
@@ -43,12 +44,24 @@ func (s *Server) loadSMTP() smtpSettings {
 	if cfg.TLS == "" {
 		cfg.TLS = "auto"
 	}
+	cfg.Password = s.Store.SMTPSecret(cfg.SecretFile)
 	return cfg
 }
 
 func (s *Server) saveSMTP(cfg smtpSettings) error {
 	if cfg.Port == 0 {
 		cfg.Port = 465
+	}
+	if cfg.Password != "" {
+		if s.Store.SMTPSecret(cfg.SecretFile) != cfg.Password {
+			name, err := s.Store.WriteSMTPSecret(cfg.Password)
+			if err != nil {
+				return err
+			}
+			cfg.SecretFile = name
+		}
+	} else {
+		cfg.SecretFile = ""
 	}
 	raw, err := json.Marshal(cfg)
 	if err != nil {

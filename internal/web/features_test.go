@@ -11,53 +11,26 @@ import (
 	"indextro/internal/model"
 )
 
-func TestSaveMoney(t *testing.T) {
+func TestReadingSavePreservesLegacyCharges(t *testing.T) {
 	_, st, h := newTestServer(t)
-	now := model.PeriodOf(time.Now())
-	form := url.Values{
-		"charged_water_cold":  {"1 250,50"},
-		"paid_water_cold":     {"on"},
-		"charged_energy":      {"2 400"},
-		"advance_energy":      {"1 000"},
-		"advance_paid_energy": {"on"},
-	}
-	rr := request(t, h, http.MethodPost, "/o/1/readings?m="+now.String(), form, "http://example.com")
-	if rr.Code != http.StatusSeeOther {
-		t.Fatalf("код %d: %s", rr.Code, rr.Body.String()[:min(400, rr.Body.Len())])
-	}
-	money, err := st.MoneyForMonth(1, now.String())
-	if err != nil {
+	period := "2026-08"
+	if err := st.SaveMoney([]model.Money{{ObjectID: 1, Account: model.AccountEnergy, Charged: 1234}}, period); err != nil {
 		t.Fatal(err)
 	}
-	if money[model.AccountWaterCold].Charged != 1250.5 || money[model.AccountWaterCold].Debt() != 0 {
-		t.Fatalf("вода: %+v", money[model.AccountWaterCold])
-	}
-	if money[model.AccountEnergy].Charged != 2400 || money[model.AccountEnergy].Debt() != 1400 {
-		t.Fatalf("электро: %+v", money[model.AccountEnergy])
-	}
-
-	// Отметка «оплачен»: долг закрывается, аванс сохраняется.
-	form = url.Values{
-		"charged_energy": {"2 400"},
-		"advance_energy": {"1 000"},
-		"paid_energy":    {"on"},
-	}
-	rr = request(t, h, http.MethodPost, "/o/1/readings?m="+now.String(), form, "http://example.com")
+	rr := request(t, h, http.MethodPost, "/o/1/readings?m="+period, url.Values{"charged_energy": {"999"}}, "http://example.com")
 	if rr.Code != http.StatusSeeOther {
-		t.Fatalf("оплата: код %d", rr.Code)
+		t.Fatal(rr.Code)
 	}
-	money, _ = st.MoneyForMonth(1, now.String())
-	if money[model.AccountEnergy].Debt() != 0 || money[model.AccountEnergy].Overpay() != 1000 {
-		t.Fatalf("оплаченный счёт: %+v", money[model.AccountEnergy])
+	money, err := st.MoneyForMonth(1, period)
+	if err != nil || money[model.AccountEnergy].Charged != 1234 {
+		t.Fatalf("legacy amount changed: %v, %v", money, err)
 	}
-
-	// Отрицательная сумма отклоняется.
-	bad := url.Values{"charged_water_cold": {"-10"}}
-	rr = request(t, h, http.MethodPost, "/o/1/readings?m="+now.String(), bad, "http://example.com")
-	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("отрицательная сумма: код %d", rr.Code)
+	rr = request(t, h, http.MethodPost, "/o/1/money?m="+period, url.Values{"field": {"charged"}, "account": {"energy"}, "value": {"999"}}, "http://example.com")
+	if rr.Code < 400 {
+		t.Fatal("retired endpoint accepted an amount")
 	}
 }
+
 func TestSMTPConfigSave(t *testing.T) {
 	srv, _, h := newTestServer(t)
 	form := url.Values{
@@ -112,8 +85,8 @@ func TestSubMeterBadge(t *testing.T) {
 	if !strings.Contains(body, "дублирующий") {
 		t.Fatal("нет отметки дублирующего счётчика")
 	}
-	if !strings.Contains(body, "finance-panel") {
-		t.Fatal("нет блока начислений")
+	if strings.Contains(body, "data-money-row") {
+		t.Fatal("обнаружены поля ручного ввода начислений")
 	}
 	if !strings.Contains(body, "data-save-status") {
 		t.Fatal("нет индикатора автосохранения в шапке")
@@ -132,7 +105,8 @@ func TestAutoSaveReading(t *testing.T) {
 	series, _ := st.ReadingsForObject(1)
 	next := series[m.ID][now.String()] + 2
 
-	form := url.Values{"meter": {itoa(m.ID)}, "value": {formatTest(next)}}
+	current, _ := st.ReadingsForMonth(1, now.String())
+	form := url.Values{"meter": {itoa(m.ID)}, "value": {formatTest(next)}, "revision": {current[m.ID].Revision}}
 	rr := request(t, h, http.MethodPost, "/o/1/save?m="+now.String(), form, "http://example.com")
 	if rr.Code != http.StatusOK {
 		t.Fatalf("код %d: %s", rr.Code, rr.Body.String())
@@ -145,63 +119,10 @@ func TestAutoSaveReading(t *testing.T) {
 		t.Fatalf("значение %v, ожидалось %v", got[m.ID].Value, next)
 	}
 
-	bad := url.Values{"meter": {itoa(m.ID)}, "value": {"0,1"}}
+	bad := url.Values{"revision": {got[m.ID].Revision}, "meter": {itoa(m.ID)}, "value": {"0,1"}}
 	rr = request(t, h, http.MethodPost, "/o/1/save?m="+now.String(), bad, "http://example.com")
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("низкое значение: код %d", rr.Code)
-	}
-}
-
-func TestAutoSaveMoneyPatch(t *testing.T) {
-	_, st, h := newTestServer(t)
-	now := model.PeriodOf(time.Now())
-	base := "/o/1/money?m=" + now.String()
-
-	if err := st.SaveMoney([]model.Money{
-		{ObjectID: 1, Period: now.String(), Account: model.AccountEnergy},
-		{ObjectID: 1, Period: now.String(), Account: model.AccountWater},
-	}, now.String()); err != nil {
-		t.Fatal(err)
-	}
-
-	rr := request(t, h, http.MethodPost, base,
-		url.Values{"account": {"energy"}, "field": {"charged"}, "value": {"2400"}}, "http://example.com")
-	if rr.Code != http.StatusOK {
-		t.Fatalf("счёт: код %d: %s", rr.Code, rr.Body.String())
-	}
-	rr = request(t, h, http.MethodPost, base,
-		url.Values{"account": {"energy"}, "field": {"advance"}, "value": {"1000"}}, "http://example.com")
-	if rr.Code != http.StatusOK {
-		t.Fatalf("аванс: код %d: %s", rr.Code, rr.Body.String())
-	}
-	rr = request(t, h, http.MethodPost, base,
-		url.Values{"account": {"energy"}, "field": {"advance_paid"}, "value": {"1"}}, "http://example.com")
-	if rr.Code != http.StatusOK {
-		t.Fatalf("оплата аванса: код %d: %s", rr.Code, rr.Body.String())
-	}
-	rr = request(t, h, http.MethodPost, base,
-		url.Values{"account": {"water_cold"}, "field": {"charged"}, "value": {"1200"}}, "http://example.com")
-	if rr.Code != http.StatusOK {
-		t.Fatalf("вода, сумма: код %d: %s", rr.Code, rr.Body.String())
-	}
-	rr = request(t, h, http.MethodPost, base,
-		url.Values{"account": {"water_cold"}, "field": {"paid"}, "value": {"1"}}, "http://example.com")
-	if rr.Code != http.StatusOK {
-		t.Fatalf("оплата воды: код %d: %s", rr.Code, rr.Body.String())
-	}
-	money, err := st.MoneyForMonth(1, now.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	energy := money[model.AccountEnergy]
-	if energy.Charged != 2400 || energy.AdvanceSum != 1000 || energy.PaidFlag {
-		t.Fatalf("электро: %+v", energy)
-	}
-	if energy.Debt() != 1400 {
-		t.Fatalf("долг по счёту: %+v", energy)
-	}
-	if !money[model.AccountWaterCold].PaidFlag {
-		t.Fatalf("вода не оплачена: %+v", money[model.AccountWaterCold])
 	}
 }
 

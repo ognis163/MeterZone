@@ -22,7 +22,7 @@ import (
 	WebCl "indextro/internal/web"
 )
 
-const version = "1.5.7"
+const version = "1.7"
 
 //go:embed DejaVuSans.ttf
 var fontBytes []byte
@@ -57,6 +57,9 @@ func main() {
 	}
 	defer st.Close()
 
+	if err := st.SyncBillingArchive(); err != nil {
+		log.Printf("Архив счетов и актов: %v", err)
+	}
 	autoImportLegacy(st)
 	if *demo {
 		if err := st.SeedDemo(); err != nil {

@@ -1,4 +1,5 @@
 {{define "page"}}
+<link rel="stylesheet" href="/assets/billing.css?v={{.AssetVersion}}">
 {{if not .Objects}}
 <section class="empty-card">
   <h2>Пока нет объектов</h2>
@@ -71,179 +72,40 @@
   </div>
 </section>
 
-{{if not .HasData}}
-<section class="empty-card">
-  <h2>Нет приборов</h2>
-  <p class="muted">У объекта не настроены счётчики.</p>
-  <a class="btn btn-primary" href="/objects/{{.Object.ID}}/edit">Добавить прибор</a>
-</section>
-{{else}}
-{{if not .Resources}}
-<section class="empty-card">
-  <h2>Нет приборов этого вида</h2>
-  <p class="muted">У объекта нет счётчиков для выбранного фильтра.</p>
-  <a class="btn" href="{{.ScopeAllHref}}">Показать всё</a>
-</section>
-{{end}}
 
-{{if and .Resources (not .HasMonths)}}
-<section class="empty-card">
-  <h2>За выбранный период показаний нет</h2>
-  <p class="muted">Попробуйте другой диапазон: {{.FromLabel}} — {{.ToLabel}}.</p>
-</section>
-{{end}}
-
-{{if .HasMonths}}
 <section class="panel journal-panel">
-  <div class="section-head">
-    <h2 class="ph"><span class="ph-main">Итоги</span><span class="ph-sub">{{.RangeLabel}}</span></h2>
-    <div class="section-head-side">
-      <div class="panel-io">
-        <a class="btn-doc" href="{{.CSVHref}}" title="Скачать CSV">CSV</a>
-        <a class="btn-doc" href="{{.DocPDFHref}}" title="Скачать PDF">PDF</a>
-        <a class="btn-duo" href="{{.StatementHref}}" title="Документ: печать и отправка на почту">
-          <span class="bd-part">{{template "icon-print"}}<span class="bd-label">Печать</span></span>
-          <span class="bd-part">{{template "icon-mail"}}<span class="bd-label">Отправить</span></span>
-        </a>
-      </div>
-    </div>
+ <div class="section-head"><h1>Журнал</h1><span class="muted">{{.RangeLabel}}</span></div>
+ <div class="journal-print-actions"><a class="btn btn-ghost btn-sm" href="{{.WaterPrintHref}}">{{template "icon-print"}}Печать показаний воды</a><a class="btn btn-ghost btn-sm" href="{{.EnergyPrintHref}}">{{template "icon-print"}}Печать показаний электроэнергии</a></div>
+ <div class="journal-list-head" aria-hidden="true"><span>Месяц</span><span>Переданные показания</span><span>Начисления</span><span>Счёт и акт</span></div>
+ {{range .Rows}}{{$month:=.Period}}
+ <details class="journal-month">
+  <summary><strong>{{.Label}}</strong><span class="journal-reading-values">{{range .Cells}}<span>{{.Short}} <b>{{if .Reading}}{{.Reading}}{{else}}—{{end}}</b> <small>{{.Unit}}</small></span>{{end}}</span><span>{{if .Bill}}{{.Bill.Total}}{{else}}—{{end}}</span><span>{{if .Bill}}№{{.Bill.Number}}{{else}}Не сформирован{{end}}</span>{{template "icon-chevron"}}</summary>
+  <div class="journal-month-detail">
+   <section class="journal-month-readings">
+    <div class="journal-detail-heading"><h2>Показания</h2><a href="{{.Href}}" class="btn btn-ghost btn-sm" data-wait-save>Открыть показания {{template "icon-right"}}</a></div>
+    {{if .Readings}}<div class="journal-readings-scroll"><table class="journal-readings-table">
+     <thead><tr><th scope="col">Прибор</th><th scope="col">Предыдущее</th><th scope="col">Переданное</th><th scope="col">Расход</th></tr></thead>
+     <tbody>{{range .Readings}}{{range .Rows}}{{if or (not .IsSub) $.DupOn}}<tr><th scope="row">{{.Meter.Resource.Short}}<small>{{.Meter.Title}}{{if or .Meter.ReplacesID .Meter.ReplacedByID}}{{if .Meter.Detail}} · {{.Meter.Detail}}{{end}}{{if .Meter.ReplacesName}} · Заменяет {{.Meter.ReplacesName}}{{end}}{{end}}{{if .IsSub}} · дубль{{end}} · {{.Meter.Resource.Unit}}</small></th><td data-label="Пред.">{{if .HasPrev}}{{fmtVal .Prev}}{{else}}—{{end}}</td><td data-label="Передано">{{if .HasCurr}}{{fmtVal .Curr}}{{else}}—{{end}}</td><td data-label="Расход">{{if .HasDiff}}{{fmtVal .Diff}}{{else}}—{{end}}</td></tr>{{end}}{{end}}{{end}}</tbody>
+    </table></div>{{else}}<p class="muted">У объекта нет приборов выбранного вида.</p>{{end}}
+   </section>
+   <section class="journal-month-invoice bill-stack">
+    {{if .Bill}}{{with .Bill}}
+     <div class="journal-detail-heading"><div><h2>Счёт и акт №{{.Number}}</h2><small class="muted">{{.Date}}</small></div><strong class="journal-invoice-total">{{.Total}}</strong></div>
+     {{template "invoice-payment" .}}
+     <div class="bill-file-actions"><a class="btn btn-primary btn-sm" href="/o/{{$.Object.ID}}/billing/{{.Month}}">Открыть счёт и акт</a><a class="btn btn-ghost btn-sm" href="/o/{{$.Object.ID}}/billing/{{.Month}}/files/all">{{template "icon-download"}}Комплект ZIP</a></div>
+     {{if .SentAt}}<p class="journal-mail-state muted">Письмо отправлено · {{.SentAt}}</p>{{else}}<p class="journal-mail-state muted">Письмо ещё не отправлено</p>{{end}}
+     <details class="journal-charge-details"><summary>Состав начислений</summary>{{template "invoice-lines" (.ScopedLines $.Scope)}}</details>
+    {{end}}{{else}}
+     <h2>Счёт и акт</h2><p class="muted">За этот месяц ещё не сформирован.</p>
+     {{if $.BillingEnabled}}<div><a class="btn btn-primary btn-sm" href="/o/{{$.Object.ID}}/billing/{{.Period}}">Сформировать счёт и акт</a></div>{{end}}
+    {{end}}
+   </section>
   </div>
-
-  {{if .SingleMonth}}
-  <div class="gwrap">
-    <table class="gtable">
-      <colgroup><col class="c-name"><col span="2"></colgroup>
-      <thead>
-        <tr class="sub">
-          <th>Ресурс</th>
-          <th>Показание</th>
-          <th>Расход</th>
-        </tr>
-      </thead>
-      <tbody>
-        {{range .MonthRows}}
-        <tr><td>{{.Label}}</td><td>{{.Reading}}</td><td>{{.Consumption}}</td></tr>
-        {{end}}
-      </tbody>
-    </table>
-  </div>
-  <p class="hint">Показания — счётчик на конец месяца, расход — сколько израсходовано за месяц.</p>
-  {{else}}
-  <div class="gwrap scroll">
-    <table class="gtable v3 wide">
-      <colgroup>
-        <col class="c-month"><col class="c-gap">
-        {{range $i, $g := .YearTable.Groups}}
-        <col class="c-n"><col class="c-n">{{if $g.Dup}}<col class="c-n">{{end}}{{if lt $i (sub (len $.YearTable.Groups) 1)}}<col class="c-gap">{{end}}
-        {{end}}
-      </colgroup>
-      <thead>
-        <tr class="grp">
-          <th></th><th class="gap"></th>
-          {{range $i, $g := .YearTable.Groups}}
-          <th class="pair" colspan="{{if $g.Dup}}3{{else}}2{{end}}">{{$g.Name}}</th>
-          {{if lt $i (sub (len $.YearTable.Groups) 1)}}<th class="gap"></th>{{end}}
-          {{end}}
-        </tr>
-        <tr class="sub">
-          <th class="mhead">Месяц</th><th class="gap"></th>
-          {{range $i, $g := .YearTable.Groups}}
-          <th>Показание</th><th>Расход</th>{{if $g.Dup}}<th>Дубль</th>{{end}}
-          {{if lt $i (sub (len $.YearTable.Groups) 1)}}<th class="gap"></th>{{end}}
-          {{end}}
-        </tr>
-      </thead>
-      <tbody>
-        {{range $r := .YearTable.Rows}}
-        <tr{{if $r.Current}} class="cur"{{end}}>
-          <td>{{if $r.Href}}<a class="jmonth-link" href="{{$r.Href}}">{{$r.Label}}</a>{{else}}{{$r.Label}}{{end}}</td>
-          <td class="gap"></td>
-          {{range $i, $cells := $r.Groups}}
-          {{range $cells}}<td class="num">{{.}}</td>{{end}}
-          {{if lt $i (sub (len $.YearTable.Groups) 1)}}<td class="gap"></td>{{end}}
-          {{end}}
-        </tr>
-        {{end}}
-      </tbody>
-      {{if .YearTable.Foot}}
-      <tfoot>
-        <tr>
-          <td>Итого</td><td class="gap"></td>
-          {{range $i, $cells := .YearTable.Foot}}
-          {{range $cells}}<td class="num">{{.}}</td>{{end}}
-          {{if lt $i (sub (len $.YearTable.Groups) 1)}}<td class="gap"></td>{{end}}
-          {{end}}
-        </tr>
-      </tfoot>
-      {{end}}
-    </table>
-  </div>
-  <p class="hint">Показания — счётчик на конец месяца, расход — сколько израсходовано за месяц. В «Итого» — расход за период. Нажмите на месяц, чтобы внести данные.</p>
-  {{end}}
+ </details>
+ {{end}}
+ <div class="journal-print-actions"><a class="btn btn-ghost btn-sm" href="{{.CSVHref}}">Показания CSV</a><a class="btn btn-ghost btn-sm" href="{{.StatementHref}}">Ведомость показаний</a>{{if .BillingRows}}<a class="btn btn-ghost btn-sm" href="{{.MoneyHref}}">Ведомость начислений</a><a class="btn btn-ghost btn-sm" href="{{.MoneyCSVHref}}">Начисления CSV</a>{{end}}</div>
+ {{if not .HasMonths}}<p class="hint">За выбранный период показаний нет.</p>{{end}}
+ {{if not .HasData}}<p class="hint">У объекта нет приборов учёта.</p>{{end}}
 </section>
-{{end}}
-
-<section class="panel money-panel journal-panel" data-pay-panel data-object="{{.Object.ID}}">
-  <div class="section-head">
-    <h2 class="ph"><span class="ph-main">Начисления</span><span class="ph-sub">{{.RangeLabel}}</span></h2>
-    <div class="section-head-side">
-      <div class="panel-io">
-        <a class="btn-doc" href="{{.MoneyCSVHref}}" title="Скачать CSV">CSV</a>
-        <a class="btn-doc" href="{{.MoneyDocPDFHref}}" title="Скачать PDF">PDF</a>
-        <a class="btn-duo" href="{{.MoneyHref}}" title="Документ: печать и отправка на почту">
-          <span class="bd-part">{{template "icon-print"}}<span class="bd-label">Печать</span></span>
-          <span class="bd-part">{{template "icon-mail"}}<span class="bd-label">Отправить</span></span>
-        </a>
-      </div>
-    </div>
-  </div>
-
-  {{if .MoneyAny}}
-  {{if .SingleMonth}}
-  <div class="money-wrap" data-money-grid data-object="{{.Object.ID}}">
-    {{template "moneytable" .MoneyTable}}
-  </div>
-  <p class="hint">Суммы сохраняются сами. Галочка отмечает оплату по отдельности — аванс или счёт; «Итого» отмечает обе позиции сразу.</p>
-  {{else}}
-  <div class="gwrap scroll">
-    <table class="gtable money-year wide">
-      <colgroup>
-        <col class="c-month"><col class="c-gap">
-        {{range $i, $a := .MoneyYear.Accounts}}<col class="c-nm">{{end}}<col class="c-nm">
-      </colgroup>
-      <thead>
-        <tr class="sub">
-          <th class="mhead">Месяц</th><th class="gap"></th>
-          {{range .MoneyYear.Accounts}}<th>{{.}}</th>{{end}}
-          <th>Итого</th>
-        </tr>
-      </thead>
-      <tbody>
-        {{range .MoneyYear.Rows}}
-        <tr>
-          <td>{{if .Href}}<a class="jmonth-link" href="{{.Href}}">{{.Label}}</a>{{else}}{{.Label}}{{end}}</td>
-          <td class="gap"></td>
-          {{range .Cells}}<td class="num">{{.}}</td>{{end}}
-          <td class="num">{{.Total}}</td>
-        </tr>
-        {{end}}
-      </tbody>
-      <tfoot>
-        <tr>
-          <td>Итого</td><td class="gap"></td>
-          {{range .MoneyYear.Foot}}<td class="num">{{.}}</td>{{end}}
-        </tr>
-      </tfoot>
-    </table>
-  </div>
-  <p class="hint">Начисления за период по месяцам. Нажмите на месяц, чтобы изменить суммы.</p>
-  {{end}}
-  {{else if .MoneyEnabled}}
-  <p class="hint">По выбранному фильтру начислений нет — выберите «Всё» или другой вид ресурса.</p>
-  {{else}}
-  <p class="hint">Финансовый учёт не включён ни у одного прибора — включите его в настройках прибора, и здесь появятся начисления.</p>
-  {{end}}
-</section>
-{{end}}
 {{end}}
 {{end}}

@@ -1,142 +1,24 @@
-# MeterZone на Synology DSM 7 (Container Manager)
+# MeterZone 1.7 на Synology DSM 7
 
-Приложение в контейнере: база SQLite и резервные копии лежат в одной папке на NAS
-и не теряются при обновлении. Отдельный пользователь в DSM не нужен.
-Образ готовый — на NAS ничего не компилируется.
+Готовый образ для Container Manager публикуется в GitHub Container Registry для процессоров AMD64 и ARM64. Тег `ghcr.io/ognis163/meterzone-dist:1.7` закрепляет эту версию. Тег `ghcr.io/ognis163/meterzone-dist:latest` позволяет получать следующие выпуски той же командой.
 
-## Что нужно
+## Обновление действующего проекта
 
-- DSM 7.x с пакетом **Container Manager** (Центр пакетов).
-- Общая папка для проекта, например `/volume1/docker/meterzone`.
-- Доступ NAS к `ghcr.io` (GitHub Container Registry).
-
-## Шаг 1. Папка проекта
-
-В File Station создайте `docker/meterzone`. Внутри нужны два предмета:
-
-```
-docker/meterzone/
-├── docker-compose.yml
-└── data/          ← база и копии, создаётся один раз вручную
-```
-
-`docker-compose.yml` положите тот, что лежит в репозитории
-[ognis163/meterzone-dist](https://github.com/ognis163/meterzone-dist)
-(или в этом репозитории — он одинаковый).
-
-Папку `data` **создайте заранее**: Synology не создаёт её сама, и без неё
-контейнер падает с `Bind mount failed ... does not exist`.
-
-```sh
-mkdir -p /volume1/docker/meterzone/data
-```
-
-## Шаг 2. Запуск
-
-Container Manager → **Проект** → **Создать**:
-
-| Поле | Значение |
-|---|---|
-| Имя проекта | `meterzone` |
-| Путь | `/volume1/docker/meterzone` |
-| Источник | существующий `docker-compose.yml` |
-
-Или из SSH — то же самое:
+1. В настройках MeterZone создайте и скачайте резервную копию. Сохраните путь к текущему каталогу данных, настройки порта и часового пояса.
+2. Если в службе `meterzone` вашего compose-файла указано `build:`, замените весь этот блок строкой `image: ghcr.io/ognis163/meterzone-dist:latest`. Сохраните существующее подключение данных к `/data`.
+3. Выполните в каталоге проекта на NAS
 
 ```sh
 cd /volume1/docker/meterzone
-sudo docker compose up -d
+sudo docker compose pull meterzone
+sudo docker compose up -d meterzone
 ```
 
-Container Manager скачает образ `ghcr.io/ognis163/meterzone-dist:latest`
-и запустит контейнер.
+Откройте `/healthz` по обычному адресу MeterZone. После установки этого выпуска в ответе появится `"version":"1.7"`. На телефоне используйте тот же адрес NAS или обратного прокси. Все подключившиеся пользователи получают полный доступ к приложению. Для подключения извне используйте VPN или авторизацию обратного прокси.
 
-## Шаг 3. Проверка
+## Первый запуск
 
-Откройте **http://адрес-NAS:8099**. Версию можно спросить напрямую:
-
-```sh
-curl -s http://127.0.0.1:8099/healthz
-# {"db":"/data/meterzone.db","ok":true,"uptime":"4s","version":"1.5.7"}
-```
-
-Если страница не открылась — в Container Manager откройте проект `meterzone`
-и посмотрите **Журнал** контейнера. Приложение печатает при старте:
-
-```
-MeterZone 1.5.7 · Europe/Astrakhan
-слушаю порт 8099
-база: /data/meterzone.db
-резервные копии: /data/backups
-сервер запущен на http://192.168.x.x:8099
-```
-
-## Обновление
-
-База в `data/` при обновлении не затрагивается — меняется только образ.
-Каждая версия лежит под своим тегом: `1.5.7`, `1.5.5`, `1.5.4` и т. д.
-
-```sh
-cd /volume1/docker/meterzone
-
-# 1. скачать свежий образ
-sudo docker compose pull
-
-# 2. пересоздать контейнер на новом образе (данные остаются)
-sudo docker compose up -d
-
-# 3. проверить, что поднялось и какая версия
-sudo docker compose ps
-curl -s http://127.0.0.1:8099/healthz
-```
-
-Если в системе нет `docker compose` (старый DSM), те же команды через дефис:
-`sudo docker-compose pull` и `sudo docker-compose up -d`.
-
-Через интерфейс: Container Manager → **Проект** → `meterzone` →
-**Действие → Остановить**, затем **Действие → Собрать** — проект заново
-скачает `latest`. Если такого пункта нет, обновляйтесь командами выше.
-
-### Откат на прежнюю версию
-
-```sh
-cd /volume1/docker/meterzone
-sudo sed -i 's|meterzone-dist:latest|meterzone-dist:1.5.5|' docker-compose.yml
-sudo docker compose pull && sudo docker compose up -d
-```
-
-После проверки верните `latest` тем же `sed` в обратную сторону.
-Откат образа не откатывает данные: если в новой версии что-то менялось
-в базе, надёжнее взять копию из `data/backups/`.
-
-### Если NAS не может скачать образ
-
-Соберите контейнер из исходников на самом NAS — для этого есть готовый
-архив `MeterZone-docker-dsm-1.5.7.zip` (в нём `Dockerfile` и исходники):
-
-```sh
-cd /volume1/docker
-sudo unzip -o /volume1/public/MeterZone-docker-dsm-1.5.7.zip -d mz-new
-
-# файлы проекта копируем поверх, не трогая data
-sudo cp -rn mz-new/MeterZone/. mz/meterzone/
-
-cd mz/meterzone
-sudo docker compose up -d --build
-```
-
-В таком варианте `docker-compose.yml` должен собирать образ, а не тянуть его:
-в нём вместо `image:` стоит
-
-```yaml
-services:
-  meterzone:
-    build:
-      context: .
-      dockerfile: Dockerfile
-```
-
-Первая сборка на NAS — несколько минут, дальше секунды.
+Создайте папку проекта и каталог `data` внутри неё. Скачайте compose-файл из [репозитория сборок](https://github.com/ognis163/meterzone-dist/blob/main/docker-compose.yml). В Container Manager выберите «Проект» → «Создать», укажите папку и существующий compose-файл. Порт по умолчанию в этом файле — 8099.
 
 ## Перенос данных с роутера
 
@@ -234,11 +116,4 @@ sudo docker inspect --format '{{.Config.Image}}' meterzone-meterzone-1
 sudo ls -la /volume1/docker/meterzone/data
 ```
 
-Если контейнер сразу останавливается — почти всегда права на папку `data`.
-Проверьте, что она существует и доступна на запись; проще всего удалить её
-и запустить проект заново, приложение создаст её само.
-
-Если `docker compose pull` не может скачать образ (`ghcr.io`), проверьте
-доступ NAS в интернет: Container Manager → **Реестр** → **Настройки** →
-при необходимости зеркало реестра. Без интернета собирайте из архива
-(см. «Если NAS не может скачать образ»).
+Если контейнер останавливается при запуске, проверьте путь к каталогу данных, права записи и журнал контейнера.

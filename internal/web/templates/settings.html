@@ -73,14 +73,17 @@
       {{if .Backups}}
       <ul class="backups">
         {{range .Backups}}
+        {{$stamp := backupTimestamp .Name}}
+        {{$label := .Name}}
+        {{if not $stamp.IsZero}}{{$label = printf "Копия от %s" ($stamp.Format "02.01.2006, 15:04:05")}}{{end}}
         <li>
-          <span class="backup-name">{{.Name}}</span>
-          <span class="backup-meta">{{dateTimeRu .Time}} · {{size .Size}}</span>
+          <span class="backup-name">{{$label}}</span>
+          <span class="backup-meta">{{if $stamp.IsZero}}{{dateTimeRu .Time}} · {{end}}{{size .Size}}</span>
           <span class="backup-actions">
-            <a class="iconbtn" href="/settings/backup/{{.Name}}" aria-label="Скачать {{.Name}}" download>{{template "icon-download"}}</a>
+            <a class="iconbtn" href="/settings/backup/{{.Name}}" aria-label="Скачать «{{$label}}»" download>{{template "icon-download"}}</a>
             <form method="post" action="/settings/restore/{{.Name}}"
-                  data-confirm="Восстановить данные из копии {{.Name}}? Текущие данные будут заменены. Перед заменой автоматически создаётся ещё одна копия.">
-              <button class="iconbtn" type="submit" aria-label="Восстановить из копии {{.Name}}">{{template "icon-restore"}}</button>
+                  data-confirm="Восстановить данные из «{{$label}}»? Текущие данные будут заменены. Перед заменой автоматически создаётся ещё одна копия.">
+              <button class="iconbtn" type="submit" aria-label="Восстановить данные из «{{$label}}»">{{template "icon-restore"}}</button>
             </form>
           </span>
         </li>
@@ -101,7 +104,7 @@
         <h2>Почта</h2>
         {{if .SMTP.Ready}}<span class="badge badge-ok">настроена</span>{{else}}<span class="badge">не настроена</span>{{end}}
       </div>
-      <p class="hint">Через этот SMTP отправляются сведения и ведомости в PDF на почту водоканала, энергосбыта или свою.</p>
+      <p class="hint">Через этот SMTP отправляются отчёты и комплекты счетов и актов с приложениями.</p>
       <form method="post" action="/settings/smtp" class="form">
         <div class="form-grid">
           <div class="field span-2">
@@ -179,6 +182,8 @@
       </p>
       <form method="post" action="/settings/import" enctype="multipart/form-data" class="import-form">
         <input type="file" name="file" accept=".db,.sqlite,.sqlite3" required>
+        <input type="hidden" name="import_key" value="{{.ImportKey}}">
+        <label><input type="checkbox" name="duplicate" value="1"> Создать ещё одну копию ранее импортированных объектов</label>
         <button class="btn" type="submit">Импортировать</button>
       </form>
     </section>

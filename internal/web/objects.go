@@ -1,7 +1,9 @@
 package web
 
 import (
+	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"net/http"
 	"strconv"
 	"strings"
@@ -9,6 +11,7 @@ import (
 
 	"indextro/internal/model"
 	"indextro/internal/report"
+	"indextro/internal/store"
 )
 
 type objectListItem struct {
@@ -34,17 +37,16 @@ func (s *Server) handleObjects(w http.ResponseWriter, r *http.Request) {
 	base.Flash = s.flash(r)
 	s.withObjectContext(w, r, &base, 0, "/")
 	data := objectsPageData{Base: base}
+	summaries, err := s.Store.ObjectSummaries(model.PeriodOf(time.Now().In(s.Loc)).String())
+	if err != nil {
+		s.fail(w, 500, "Ошибка", "Не удалось получить статистику объектов.")
+		return
+	}
 	for _, o := range all {
-		meters, _ := s.Store.Meters(o.ID, false)
-		last := ""
-		if _, maxP, ok := s.Store.PeriodRange(o.ID); ok {
-			if p, err := model.ParsePeriod(maxP); err == nil {
-				last = p.ShortLabel()
-			}
-		}
-		item := objectListItem{Object: o, Meters: len(meters), Last: last}
-		if od, err := s.loadObjectData(o.ID); err == nil {
-			item.Status = report.StatusFor(od, model.PeriodOf(time.Now().In(s.Loc)))
+		x := summaries[o.ID]
+		item := objectListItem{Object: o, Meters: x.Active, Status: report.Status{Total: x.Active, Filled: x.Filled}}
+		if p, err := model.ParsePeriod(x.Last); err == nil {
+			item.Last = p.ShortLabel()
 		}
 		if o.Archived {
 			data.Archived = append(data.Archived, item)
@@ -56,6 +58,7 @@ func (s *Server) handleObjects(w http.ResponseWriter, r *http.Request) {
 }
 
 type objectDeleteData struct {
+	Impact store.DeleteImpact
 	Base
 	Object    model.Object
 	Meters    int
@@ -66,14 +69,16 @@ type objectDeleteData struct {
 }
 
 type objectFormData struct {
+	CreateKey string
 	Base
-	Object        model.Object
-	Meters        []model.Meter
-	IsNew         bool
-	HasData       bool
-	Resources     []model.Resource
-	ParentOptions []model.Meter
-	Meter         model.Meter
+	Object            model.Object
+	Meters            []model.Meter
+	IsNew             bool
+	HasData           bool
+	Resources         []model.Resource
+	ParentOptions     []model.Meter
+	ReplacementMeters []model.Meter
+	Meter             model.Meter
 
 	// Общие с формой прибора поля разницы дублирующего счётчика.
 	RefReading float64
@@ -87,7 +92,7 @@ func (s *Server) handleObjectNew(w http.ResponseWriter, r *http.Request) {
 	s.withObjectContext(w, r, &base, 0, "/")
 	data := objectFormData{
 		Base:  base,
-		IsNew: true,
+		IsNew: true, CreateKey: uuid.NewString(),
 		Object: model.Object{
 			Kind: model.KindHouse,
 		},
@@ -112,12 +117,13 @@ func (s *Server) handleObjectEdit(w http.ResponseWriter, r *http.Request) {
 	base.Flash = s.flash(r)
 	s.withObjectContext(w, r, &base, obj.ID, "/")
 	s.render(w, http.StatusOK, "object_form", objectFormData{
-		Base:          base,
-		Object:        obj,
-		Meters:        meters,
-		HasData:       hasData,
-		Resources:     model.ResourceOrder,
-		ParentOptions: activeParentOptions(meters, 0),
+		Base:              base,
+		Object:            obj,
+		Meters:            meters,
+		HasData:           hasData,
+		Resources:         model.ResourceOrder,
+		ReplacementMeters: meters,
+		ParentOptions:     activeParentOptions(meters, 0),
 	})
 }
 
@@ -172,7 +178,18 @@ func (s *Server) handleObjectSave(w http.ResponseWriter, r *http.Request) {
 		s.renderObjectError(w, r, obj, "Некорректный адрес почты.")
 		return
 	}
-	if err := s.Store.SaveObject(&obj); err != nil {
+	key := r.PostFormValue("create_key")
+	if id == 0 && key == "" {
+		s.fail(w, 400, "Обновите форму", "Для создания объекта откройте новую карточку.")
+		return
+	}
+	if key != "" {
+		if _, err := uuid.Parse(key); err != nil {
+			s.fail(w, 400, "Ошибка", "Некорректный ключ создания объекта.")
+			return
+		}
+	}
+	if err := s.Store.SaveObjectOnce(&obj, key); err != nil {
 		s.renderObjectError(w, r, obj, "Не удалось сохранить объект.")
 		return
 	}
@@ -190,13 +207,14 @@ func (s *Server) renderObjectError(w http.ResponseWriter, r *http.Request, obj m
 	s.withObjectContext(w, r, &base, obj.ID, "/")
 	_, _, hasData := s.Store.PeriodRange(obj.ID)
 	s.render(w, http.StatusBadRequest, "object_form", objectFormData{
-		Base:          base,
-		Object:        obj,
-		Meters:        meters,
-		IsNew:         obj.ID == 0,
-		HasData:       hasData,
-		Resources:     model.ResourceOrder,
-		ParentOptions: activeParentOptions(meters, 0),
+		Base:   base,
+		Object: obj,
+		Meters: meters,
+		IsNew:  obj.ID == 0, CreateKey: r.PostFormValue("create_key"),
+		HasData:           hasData,
+		Resources:         model.ResourceOrder,
+		ReplacementMeters: meters,
+		ParentOptions:     activeParentOptions(meters, 0),
 	})
 }
 
@@ -219,14 +237,17 @@ func (s *Server) handleObjectDelete(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusNotFound, "Объект не найден", "Некорректный адрес объекта.")
 		return
 	}
-	r.ParseForm()
-	_, _, hasData := s.Store.PeriodRange(id)
-	if hasData && r.PostFormValue("confirmed") == "" {
-		s.redirect(w, r, fmt.Sprintf("/objects/%d/delete?ask=1", id))
+	if r.PostFormValue("confirmed") != "1" {
+		s.redirect(w, r, fmt.Sprintf("/objects/%d/delete", id))
 		return
 	}
-	if err := s.Store.DeleteObject(id); err != nil {
-		s.fail(w, http.StatusInternalServerError, "Ошибка", "Не удалось удалить объект.")
+	err := s.Store.DeleteObjectReviewed(id, r.PostFormValue("impact"))
+	if errors.Is(err, store.ErrImpactChanged) {
+		s.renderObjectDelete(w, r, "Состав объекта изменился. Проверьте актуальные данные перед удалением.")
+		return
+	}
+	if err != nil {
+		s.fail(w, 500, "Ошибка", "Не удалось удалить объект.")
 		return
 	}
 	s.redirect(w, r, "/objects?ok=deleted")
@@ -249,17 +270,15 @@ func (s *Server) renderObjectDelete(w http.ResponseWriter, r *http.Request, msg 
 		s.fail(w, http.StatusNotFound, "Объект не найден", "Возможно, он был удалён.")
 		return
 	}
-	meters, _ := s.Store.Meters(id, true)
+	impact, err := s.Store.ObjectImpact(id)
+	if err != nil {
+		s.fail(w, 500, "Ошибка", "Не удалось проверить состав объекта.")
+		return
+	}
 	first, last, hasData := s.Store.PeriodRange(id)
 	base := s.base("Удаление объекта", "objects")
 	base.Error = msg
 	s.withObjectContext(w, r, &base, obj.ID, "/")
-	count := 0
-	for _, m := range meters {
-		if per, err := s.Store.ReadingsAfter(m.ID, ""); err == nil {
-			count += len(per)
-		}
-	}
 	status := http.StatusOK
 	if msg != "" {
 		status = http.StatusBadRequest
@@ -267,8 +286,9 @@ func (s *Server) renderObjectDelete(w http.ResponseWriter, r *http.Request, msg 
 	s.render(w, status, "object_delete", objectDeleteData{
 		Base:      base,
 		Object:    obj,
-		Meters:    len(meters),
-		Readings:  count,
+		Impact:    impact,
+		Meters:    impact.Meters,
+		Readings:  impact.Readings,
 		FirstText: first,
 		LastText:  last,
 		HasData:   hasData,
@@ -304,12 +324,13 @@ func (s *Server) handleObjectExport(w http.ResponseWriter, r *http.Request) {
 
 type meterFormData struct {
 	Base
-	Meter         model.Meter
-	Object        model.Object
-	IsNew         bool
-	Resources     []model.Resource
-	ParentOptions []model.Meter
-	NextSort      int
+	Meter             model.Meter
+	Object            model.Object
+	IsNew             bool
+	Resources         []model.Resource
+	ParentOptions     []model.Meter
+	ReplacementMeters []model.Meter
+	NextSort          int
 	// Показания расчётного и дублирующего, из которых считается разница.
 	RefReading float64
 	DupReading float64
@@ -362,13 +383,14 @@ func (s *Server) handleMeterNew(w http.ResponseWriter, r *http.Request) {
 		preset.Resource = model.Energy
 	}
 	s.renderMeterForm(w, http.StatusOK, meterFormData{
-		Base:          base,
-		Object:        obj,
-		Meter:         preset,
-		IsNew:         true,
-		Resources:     model.ResourceOrder,
-		ParentOptions: activeParentOptions(meters, 0),
-		NextSort:      len(meters) + 1,
+		Base:              base,
+		Object:            obj,
+		Meter:             preset,
+		IsNew:             true,
+		Resources:         model.ResourceOrder,
+		ReplacementMeters: meters,
+		ParentOptions:     activeParentOptions(meters, 0),
+		NextSort:          len(meters) + 1,
 	})
 }
 
@@ -392,11 +414,12 @@ func (s *Server) handleMeterEdit(w http.ResponseWriter, r *http.Request) {
 	s.withObjectContext(w, r, &base, obj.ID, "/")
 	meters, _ := s.Store.Meters(m.ObjectID, true)
 	s.render(w, http.StatusOK, "meter_form", meterFormData{
-		Base:          base,
-		Meter:         m,
-		Object:        obj,
-		Resources:     model.ResourceOrder,
-		ParentOptions: activeParentOptions(meters, m.ID),
+		Base:              base,
+		Meter:             m,
+		Object:            obj,
+		Resources:         model.ResourceOrder,
+		ReplacementMeters: meters,
+		ParentOptions:     activeParentOptions(meters, m.ID),
 		// Это правка существующего прибора: показываем блок удаления.
 		IsNew: false,
 	})
@@ -417,13 +440,14 @@ func (s *Server) handleMeterSave(w http.ResponseWriter, r *http.Request) {
 		Serial:      strings.TrimSpace(r.PostFormValue("serial")),
 		InstalledOn: strings.TrimSpace(r.PostFormValue("installed_on")),
 	}
-	m.FinanceMode = r.PostFormValue("finance_mode")
-	switch m.FinanceMode {
-	case model.FinanceNone, model.FinanceAdvance, model.FinanceBill, model.FinanceBoth:
-	default:
-		m.FinanceMode = model.FinanceNone
+	if raw := strings.TrimSpace(r.PostFormValue("replaces_id")); raw != "" {
+		var err error
+		m.ReplacesID, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || m.ReplacesID < 0 {
+			s.meterError(w, r, m, "Проверьте выбранный архивный прибор.")
+			return
+		}
 	}
-	m.FinanceEnabled = m.FinanceMode != model.FinanceNone
 	if !model.ValidResource(string(m.Resource)) {
 		s.meterError(w, r, m, "Выберите ресурс.")
 		return
@@ -533,11 +557,33 @@ func (s *Server) handleMeterSave(w http.ResponseWriter, r *http.Request) {
 		// номер, чтобы в этом и следующем месяце можно было ввести показания
 		// меньше предыдущих.
 		if old, err := s.Store.Meter(m.ID); err == nil {
+			if !r.PostForm.Has("replaces_id") {
+				m.ReplacesID = old.ReplacesID
+			}
+			m.FinanceMode, m.FinanceEnabled = old.FinanceMode, old.FinanceEnabled
 			m.PreviousSerial = old.PreviousSerial
 			m.ReplacedAt = old.ReplacedAt
 			if m.SerialChanged(old.Serial) {
-				m.PreviousSerial = old.Serial
-				m.ReplacedAt = time.Now().In(s.Loc).Format("2006-01")
+				history, err := s.Store.ReadingsAfter(m.ID, "")
+				if err != nil {
+					s.fail(w, 500, "Ошибка", "Не удалось проверить историю прибора.")
+					return
+				}
+				if len(history) > 0 {
+					s.meterError(w, r, m, "У прибора есть показания. Для замены снимите его с учёта и создайте новую карточку со ссылкой на архивный прибор.")
+					return
+				}
+			}
+			if old.ParentID != m.ParentID {
+				history, err := s.Store.ReadingsAfter(m.ID, "")
+				if err != nil {
+					s.fail(w, 500, "Ошибка", "Не удалось проверить историю.")
+					return
+				}
+				if len(history) > 0 {
+					s.meterError(w, r, m, "У прибора есть история. Архивируйте его и создайте новую карточку для другой связи.")
+					return
+				}
 			}
 			if m.Serial == "" || strings.EqualFold(strings.TrimSpace(m.Serial), strings.TrimSpace(old.Serial)) {
 				m.PreviousSerial = old.PreviousSerial
@@ -549,7 +595,11 @@ func (s *Server) handleMeterSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.Store.SaveMeter(&m); err != nil {
-		s.meterError(w, r, m, "Не удалось сохранить прибор.")
+		msg := "Не удалось сохранить прибор."
+		if errors.Is(err, store.ErrMeterReplacement) || errors.Is(err, store.ErrMeterHasSuccessor) {
+			msg = err.Error()
+		}
+		s.meterError(w, r, m, msg)
 		return
 	}
 	s.redirect(w, r, fmt.Sprintf("/objects/%d/edit?ok=meter", objectID))
@@ -570,12 +620,13 @@ func (s *Server) meterError(w http.ResponseWriter, r *http.Request, m model.Mete
 	s.withObjectContext(w, r, &base, obj.ID, "/")
 	meters, _ := s.Store.Meters(m.ObjectID, true)
 	s.renderMeterForm(w, http.StatusBadRequest, meterFormData{
-		Base:          base,
-		Meter:         m,
-		Object:        obj,
-		Resources:     model.ResourceOrder,
-		ParentOptions: activeParentOptions(meters, m.ID),
-		IsNew:         m.ID == 0,
+		Base:              base,
+		Meter:             m,
+		Object:            obj,
+		Resources:         model.ResourceOrder,
+		ReplacementMeters: meters,
+		ParentOptions:     activeParentOptions(meters, m.ID),
+		IsNew:             m.ID == 0,
 	})
 }
 
