@@ -203,6 +203,13 @@
         <button class="btn btn-primary object-add-meter" type="button" data-meter-open id="meter-open">{{template "icon-plus"}} Добавить прибор</button>
       {{end}}
     </section>
+    {{if not .IsNew}}
+    <section class="panel">
+      <h2>История показаний</h2>
+      <p class="hint">Удаляет показания за все месяцы, включая показания архивных приборов. Карточки приборов, их начальные значения и начисления сохраняются.</p>
+      {{template "reset-dialog" .Object}}
+    </section>
+    {{end}}
   </aside>
 </div>
 

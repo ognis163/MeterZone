@@ -104,6 +104,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	id := s.selectedObjectID(r)
 	if id == 0 {
 		base := s.base("Показания", "home")
+		base.Flash = s.flash(r)
 		s.withObjectContext(w, r, &base, 0, "/")
 		s.render(w, http.StatusOK, "home_empty", base)
 		return

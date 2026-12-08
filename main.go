@@ -60,8 +60,11 @@ func main() {
 	if err := st.SyncBillingArchive(); err != nil {
 		log.Printf("Архив счетов и актов: %v", err)
 	}
-	autoImportLegacy(st)
-	if *demo {
+	seedOnStartup := st.Setting("skip_startup_seed", "") != "1"
+	if seedOnStartup {
+		autoImportLegacy(st)
+	}
+	if *demo && seedOnStartup {
 		if err := st.SeedDemo(); err != nil {
 			log.Printf("демо-данные: %v", err)
 		} else {

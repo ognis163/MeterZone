@@ -179,3 +179,20 @@
   </table>
 </div>
 {{end}}
+{{define "reset-dialog"}}
+<button class="btn btn-danger" type="button" data-open-reset>{{if .}}Удалить все показания объекта{{else}}Сбросить базу данных{{end}}</button>
+<dialog id="reset-dialog" aria-labelledby="reset-title">
+  <form method="post" action="{{if .}}/objects/{{.ID}}/reset-readings{{else}}/settings/reset{{end}}">
+    <h2 id="reset-title">{{if .}}Удалить все показания объекта «{{.Title}}»?{{else}}Сбросить всю базу данных?{{end}}</h2>
+    <p>{{if .}}История показаний всех приборов этого объекта будет удалена за весь период.{{else}}Все объекты и настройки будут удалены. Приложение откроется с пустой базой.{{end}}</p>
+    <div class="field">
+      <label for="reset-word">Для подтверждения введите <strong>RESET</strong></label>
+      <input id="reset-word" name="confirmation" type="text" pattern="RESET" required autocomplete="off" spellcheck="false" autofocus>
+    </div>
+    <div class="form-actions">
+      <button class="btn" type="button" data-cancel-reset>Отмена</button>
+      <button class="btn btn-danger" type="submit" disabled>{{if .}}Удалить показания{{else}}Сбросить базу{{end}}</button>
+    </div>
+  </form>
+</dialog>
+{{end}}

@@ -129,6 +129,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /objects/{id}/edit", s.handleObjectEdit)
 	mux.HandleFunc("POST /objects/save", s.handleObjectSave)
 	mux.HandleFunc("POST /objects/{id}/archive", s.handleObjectArchive)
+	mux.HandleFunc("POST /objects/{id}/reset-readings", s.handleResetObjectReadings)
 	mux.HandleFunc("POST /objects/{id}/delete", s.handleObjectDelete)
 	mux.HandleFunc("GET /objects/{id}/delete", s.handleObjectDeleteAsk)
 	mux.HandleFunc("GET /objects/{id}/export", s.handleObjectExport)
@@ -140,6 +141,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /meters/{id}/delete", s.handleMeterDelete)
 
 	mux.HandleFunc("GET /settings", s.handleSettings)
+	mux.HandleFunc("POST /settings/reset", s.handleResetDatabase)
 	mux.HandleFunc("POST /settings/backup", s.handleBackupNow)
 	mux.HandleFunc("POST /settings/backup-email", s.handleBackupEmailSave)
 	mux.HandleFunc("GET /settings/backup/{name}", s.handleBackupDownload)
@@ -193,6 +195,10 @@ func flashFor(r *http.Request) string {
 		return "Показания сохранены."
 	case "cleared":
 		return "Показания за месяц удалены."
+	case "readings-reset":
+		return "Все показания объекта удалены."
+	case "database-reset":
+		return "База данных очищена."
 	case "object":
 		return "Объект сохранён."
 	case "meter":

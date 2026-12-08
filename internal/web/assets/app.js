@@ -344,6 +344,23 @@
     });
   });
 
+  var resetDialog = q("#reset-dialog");
+  if (resetDialog) {
+    var resetWord = q("[name=confirmation]", resetDialog);
+    var resetSubmit = q("[type=submit]", resetDialog);
+    q("[data-open-reset]").addEventListener("click", function () {
+      resetWord.value = "";
+      resetSubmit.disabled = true;
+      resetDialog.showModal();
+    });
+    q("[data-cancel-reset]", resetDialog).addEventListener("click", function () {
+      resetDialog.close();
+    });
+    resetWord.addEventListener("input", function () {
+      resetSubmit.disabled = resetWord.value !== "RESET";
+    });
+  }
+
   qa("form[data-confirm]").forEach(function (form) {
     form.addEventListener("submit", function (e) {
       if (!window.confirm(form.getAttribute("data-confirm"))) {

@@ -61,6 +61,16 @@
 
 [hidden] { display: none !important; }
 
+#reset-dialog {
+  width: min(28rem, calc(100% - 2rem));
+  padding: 1.5rem;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+#reset-dialog::backdrop { background: rgb(0 0 0 / 48%); }
+
 html { -webkit-text-size-adjust: 100%; }
 
 body:has(.savebar) { padding-bottom: calc(var(--tabbar-h) + var(--safe-b) + 88px); }
