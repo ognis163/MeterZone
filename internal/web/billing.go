@@ -685,6 +685,10 @@ func (s *Server) billTestRecognition(w http.ResponseWriter, r *http.Request, q b
 	if err != nil {
 		return err
 	}
+	if r.FormValue("mode") == "text" {
+		w.Header().Set("Content-Type", "application/json")
+		return json.NewEncoder(w).Encode(struct{ Text string }{text})
+	}
 	rule := readExtractionRule(r, r.FormValue("kind"))
 	rule.Enabled = true
 	address := q.obj.Address

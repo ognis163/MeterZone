@@ -18,10 +18,24 @@
 </select></label></section>
 <section class="panel form-section bill-stack" data-recognition-setup data-test-url="/objects/{{.Object.ID}}/billing/test-recognition">
 <h2>Распознавание квитанций</h2>
-<p class="muted">Настройка действует для этого объекта. Укажите текст строки услуги и названия столбцов. Вместо названия можно указать номер столбца, начиная с 1, включая адрес и описание. Проверьте результат на образце перед сохранением.</p>
+<p class="muted">Загрузите квитанцию, нажмите на нужное число в распознанном тексте и выберите, куда его подставлять. Настройка запомнит место значения в строке для следующих квитанций этого формата.</p>
 {{range .RuleServices}}{{$id := .ID}}{{$rule := index $.Settings.Config.RecognitionRules .ID}}
 <details class="panel form-section" data-rule="{{$id}}"><summary>{{.Name}}</summary>
 <div class="bill-stack">
+<label>Образец PDF<input type="file" data-rule-sample accept="application/pdf"></label>
+<p role="status" data-rule-load></p>
+<div data-rule-view hidden>
+<p>Нажмите на сумму или выделите её мышью. Затем выберите поле счёта.</p>
+<pre data-rule-text tabindex="0" aria-label="Распознанный текст квитанции" class="recognition-text"></pre>
+<p data-rule-selection aria-live="polite">Значение не выбрано.</p>
+<div class="form-actions">
+<button type="button" class="btn" data-rule-use="amount" disabled>Использовать для суммы</button>
+<button type="button" class="btn" data-rule-use="quantity" disabled>Использовать для количества</button>
+<button type="button" class="btn btn-ghost" data-rule-use="match" disabled>Искать эту строку</button>
+</div>
+<p data-rule-mapping aria-live="polite"></p>
+</div>
+<details><summary>Уточнить правило поиска</summary><div class="bill-stack">
 <label class="bill-check"><input type="checkbox" name="rule_{{$id}}_enabled" {{if $rule.Enabled}}checked{{end}}>Использовать мою настройку</label>
 <label>Название поставщика или формата<input name="rule_{{$id}}_name" maxlength="300" value="{{$rule.Name}}"></label>
 <label>Искать строку с текстом<input name="rule_{{$id}}_match" maxlength="300" value="{{$rule.Match}}" placeholder="Например, ХВС"></label>
@@ -29,10 +43,10 @@
 <label class="bill-check"><input type="checkbox" name="rule_{{$id}}_address" {{if $rule.Address}}checked{{end}}>Первый столбец содержит адрес объекта</label>
 <label>Столбец количества<input name="rule_{{$id}}_quantity" maxlength="300" value="{{$rule.QuantityColumn}}" placeholder="Название или номер. Пусто — только сумма"></label>
 <label>Столбец суммы<input name="rule_{{$id}}_amount" maxlength="300" value="{{$rule.AmountColumn}}" placeholder="Например, Сумма с НДС"></label>
-<label>Образец PDF<input type="file" data-rule-sample accept="application/pdf"></label>
+</div></details>
 <button type="button" class="btn btn-ghost" data-rule-test>Проверить на образце</button>
 <p role="status" data-rule-result></p>
-<details><summary>Текст и столбцы образца</summary><pre data-rule-text style="white-space:pre;overflow:auto;max-height:24rem;font-size:12px"></pre></details>
+
 </div></details>{{end}}
 <p class="muted">Для поиска по адресу он должен находиться в первом столбце той же строки, что услуга. Для сканов загрузите PDF с распознанным текстом.</p>
 </section>

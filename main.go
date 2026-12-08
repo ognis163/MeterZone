@@ -22,7 +22,7 @@ import (
 	WebCl "indextro/internal/web"
 )
 
-const version = "1.7.2"
+const version = "1.7.3"
 
 //go:embed DejaVuSans.ttf
 var fontBytes []byte

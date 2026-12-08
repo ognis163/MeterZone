@@ -141,3 +141,8 @@
 .billing-journal-actions .btn{white-space:normal}
 .billing-journal>.btn{margin-top:14px}
 @media(max-width:600px){.billing-journal-row{grid-template-columns:minmax(0,1fr)}.billing-journal-actions{grid-column:1}.billing-journal-actions .btn{min-height:40px}}
+
+.recognition-text{white-space:pre;overflow:auto;max-height:28rem;padding:16px;background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius-sm);font-size:13px;user-select:text}
+.recognition-text [data-cell]{cursor:pointer}
+.recognition-text [data-cell]:hover,.recognition-text [data-cell].is-selected{background:var(--accent-soft);outline:1px solid var(--accent)}
+[data-rule-result],[data-rule-mapping]{white-space:pre-wrap;overflow-wrap:anywhere}
