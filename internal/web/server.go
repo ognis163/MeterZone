@@ -185,6 +185,11 @@ func (s *Server) fail(w http.ResponseWriter, status int, title, msg string) {
 }
 
 func (s *Server) redirect(w http.ResponseWriter, r *http.Request, to string) {
+	if r.Header.Get("X-MeterZone-Form") == "1" {
+		w.Header().Set("Location", to)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 

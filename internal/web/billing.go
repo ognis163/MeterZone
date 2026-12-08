@@ -145,7 +145,7 @@ func (s *Server) billSaveSetup(w http.ResponseWriter, r *http.Request, q billReq
 		return errors.New("стартовый номер должен быть от 1 до 999999999")
 	}
 	if len(c.Services) != len(c.Rows()) || c.Enabled && (len(c.Services) == 0 || c.Seller == "" || c.Buyer == "") {
-		return errors.New("укажите исполнителя, заказчика и услуги")
+		return errors.New("Укажите исполнителя, заказчика и услуги.")
 	}
 	for _, v := range []string{c.Seller, c.Buyer, c.Bank, c.Basis, c.Act, c.Body, c.Subject} {
 		if len([]rune(v)) > 3000 {

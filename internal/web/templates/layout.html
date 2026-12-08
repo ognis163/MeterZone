@@ -15,6 +15,7 @@
 <link rel="manifest" href="/assets/manifest.json?v={{.AssetVersion}}">
 <link rel="apple-touch-icon" sizes="180x180" href="/assets/icon-180.png?v={{.AssetVersion}}">
 <title>{{.Title}} · MeterZone</title>
+<script defer src="/assets/dialogs.js?v={{.AssetVersion}}"></script>
 <script src="/assets/theme.js?v={{.AssetVersion}}"></script>
 <link rel="stylesheet" href="/assets/app.css?v={{.AssetVersion}}">
 <link rel="stylesheet" href="/assets/doc.css?v={{.AssetVersion}}">
@@ -31,7 +32,6 @@
     {{if .SaveStatus}}<span class="topbar-save" role="status" aria-live="polite" data-save-status hidden></span>{{end}}
     {{if .Flash}}<div class="topbar-flash" role="status">{{.Flash}}</div>{{end}}
     <div class="topbar-right">
-      {{if .Error}}<div class="topbar-flash is-error" role="alert">{{.Error}}</div>{{end}}
       <nav class="topnav" aria-label="Основная навигация">
         <a href="/" {{if eq .Nav "home"}}class="is-active" aria-current="page"{{end}}>Показания</a>
         <a href="/journal" {{if eq .Nav "journal"}}class="is-active" aria-current="page"{{end}}>Журнал</a>
@@ -50,7 +50,7 @@
 <main id="main" class="wrap">
   <div class="page-flash-stack" data-page-flash>
     {{if .Flash}}<div class="page-flash" role="status">{{.Flash}}</div>{{end}}
-    {{if .Error}}<div class="page-flash is-error" role="alert">{{.Error}}</div>{{end}}
+    {{if .Error}}<noscript><p role="alert">{{.Error}}</p></noscript>{{end}}
   </div>
   {{template "page" .}}
 </main>
@@ -69,6 +69,15 @@
     {{template "icon-settings"}}<span>Ещё</span>
   </a>
 </nav>
+
+<dialog id="notice-dialog" class="app-dialog" aria-labelledby="notice-title" aria-describedby="notice-message">
+  <h2 id="notice-title">Проверьте данные</h2>
+  <p id="notice-message">{{.Error}}</p>
+  <form method="dialog" class="form-actions">
+    <button class="btn btn-ghost" value="cancel" hidden>Отмена</button>
+    <button class="btn btn-primary" value="ok">ОК</button>
+  </form>
+</dialog>
 
 <script src="/assets/app.js?v={{.AssetVersion}}" defer></script>
 </body>

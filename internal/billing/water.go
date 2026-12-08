@@ -6,18 +6,17 @@ import (
 	"unicode/utf8"
 )
 
-type waterAddress struct{ city, street, house, room string }
+type waterAddress struct{ street, house, room string }
 type waterRow struct {
-	address  waterAddress
-	district string
-	service  string
-	value    Value
+	address waterAddress
+	service string
+	value   Value
 }
 
 var (
-	houseRoom        = regexp.MustCompile(`(?:^|[ ,])(?:д(?:ом)?\.? *)?(\d+[а-яa-z]?(?: */ *\d+[а-яa-z]?)?)(?:(?: *, *| +)(?:(?:пом(?:ещение)?|кв(?:артира)?|офис)\.? *)?(\d+[а-яa-z]?))?$`)
-	streetMark       = regexp.MustCompile(`(?:^|[ ,])(?:ул|улица)(?:\. *| +)`)
-	cityMark         = regexp.MustCompile(`(?:^|[ ,])(?:г|гор|город)(?:\. *| +)([^,]+)`)
+	houseRoom        = regexp.MustCompile(`(?:^|[ ,])(?:д(?:ом)?\.? *)?(\d+[а-яa-z]?(?: */ *\d+[а-яa-z]?)?)(?:(?: *, *| +)(?:(?:пом(?:ещение)?|кв(?:артира)?|офис)\.? *№? *)?(\d+[а-яa-z]?))?$`)
+	streetMark       = regexp.MustCompile(`(?:^|[ ,])(?:ул|улица)(?:\. *| +|$)`)
+	cityPrefix       = regexp.MustCompile(`^(?:г|гор|город)(?:\. *| +)[^ ,]+ +`)
 	pointNumber      = regexp.MustCompile(`^\d{6,}$`)
 	statementService = regexp.MustCompile(`(?:^| +)(во +(?:хвс|гвс)|хвс)(?: +|$)`)
 	columnNumbers    = regexp.MustCompile(`^\s*1\s+2\s+3\s+.*\s+24\s+25\s+26\s*$`)
@@ -35,22 +34,17 @@ func parseWaterAddress(s string) waterAddress {
 		a.room = s[m[4]:m[5]]
 	}
 	prefix := strings.Trim(s[:m[0]], " ,")
-	street := prefix
-	if loc := streetMark.FindStringIndex(prefix); loc != nil {
-		street = prefix[loc[1]:]
-		prefix = prefix[:loc[0]]
-	} else if i := strings.LastIndex(prefix, ","); i >= 0 {
-		street, prefix = prefix[i+1:], prefix[:i]
+	// Only the street, house and premises identify a row in a supplier table.
+	if loc := streetMark.FindStringIndex(prefix); loc != nil && loc[1] < len(prefix) {
+		prefix = prefix[loc[1]:]
 	} else {
-		prefix = ""
+		if loc != nil {
+			prefix = prefix[:loc[0]]
+		}
+		prefix = strings.TrimSpace(prefix[strings.LastIndex(prefix, ",")+1:])
+		prefix = cityPrefix.ReplaceAllString(prefix, "")
 	}
-	a.street = strings.Trim(street, " ,")
-	prefix = strings.Trim(prefix, " ,")
-	if city := cityMark.FindStringSubmatch(prefix); city != nil {
-		a.city = strings.TrimSpace(city[1])
-	} else {
-		a.city = strings.TrimSpace(prefix[strings.LastIndex(prefix, ",")+1:])
-	}
+	a.street = strings.Trim(prefix, " ,")
 	return a
 }
 
@@ -82,39 +76,51 @@ func recognizeWater(text, address string) (map[string]Value, bool) {
 	if want.street == "" {
 		return values, true
 	}
-	// District-only addresses in the impact annex use the city from the statement.
-	cities := map[string]bool{}
-	matchesDistrict := false
+	// The impact annex can abbreviate a compound house number. Resolve its
+	// short form only when the statement identifies a single matching house.
+	houses := map[waterAddress]string{}
+	shortInAnnex := map[waterAddress]bool{}
 	for _, r := range rows {
-		if r.address.street != want.street || r.address.house != want.house {
+		key := r.address
+		if r.service == "impact" {
+			shortInAnnex[key] = true
 			continue
 		}
-		if r.address.city != "" {
-			cities[r.address.city] = true
-		}
-		if r.district != "" && r.district == want.city {
-			matchesDistrict = true
+		key.house, _, _ = strings.Cut(key.house, "/")
+		if house, exists := houses[key]; exists && house != r.address.house {
+			houses[key] = "" // Multiple houses share this short form.
+		} else {
+			houses[key] = r.address.house
 		}
 	}
-	if matchesDistrict && !cityMark.MatchString(strings.ToLower(address)) && len(cities) == 1 {
-		for city := range cities {
-			want.city = city
+	resolve := func(a waterAddress) (waterAddress, bool) {
+		house, found := houses[a]
+		if shortInAnnex[a] && found {
+			a.house = house
 		}
+		return a, a.house != ""
 	}
 	locations := map[waterAddress]bool{}
 	count := map[string]int{}
 	for _, r := range rows {
 		a := r.address
-		if a.city == "" && len(cities) == 1 {
-			for city := range cities {
-				a.city = city
-			}
+		if a.street != want.street || want.room != "" && a.room != want.room {
+			continue
 		}
-		if a.street != want.street || a.house != want.house || want.city != "" && a.city != want.city ||
-			want.room != "" && a.room != want.room {
+		target := want
+		target.room = a.room
+		target, ok := resolve(target)
+		if !ok {
+			return nil, true
+		}
+		a, ok = resolve(a)
+		if !ok || a != target {
 			continue
 		}
 		locations[a] = true
+		if r.service == "" {
+			continue
+		}
 		count[r.service]++
 		if count[r.service] == 1 && r.value.Quantity != "" && r.value.Amount != "" {
 			values[r.service] = r.value
@@ -142,18 +148,12 @@ func impactRows(page string) []waterRow {
 		if a.street == "" {
 			continue
 		}
-		// In this annex the first address component is commonly a district.
-		var district string
-		if !cityMark.MatchString(m[1]) && strings.HasSuffix(a.city, "ский") {
-			district = a.city
-			a.city = ""
-		}
 		cols := cells.Split(strings.TrimSpace(m[2]), -1)
 		var v Value
 		if len(cols) == 6 {
 			v = Value{numeric(cols[1]), numeric(cols[5])}
 		}
-		rows = append(rows, waterRow{address: a, district: district, service: "impact", value: v})
+		rows = append(rows, waterRow{address: a, service: "impact", value: v})
 	}
 	return rows
 }
@@ -168,12 +168,13 @@ func statementRows(page string) []waterRow {
 	table, _, _ := strings.Cut(page, "сводные данные")
 	lines := strings.Split(table, "\n")
 	var rows []waterRow
-	var quantityStart int
+	var quantityStart, amountStart int
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
 		if columnNumbers.MatchString(line) {
 			// Midpoint between the numbered shortage (24) and billed volume (25) columns.
 			quantityStart = (strings.LastIndex(line, "24") + 2 + strings.LastIndex(line, "25")) / 2
+			amountStart = (strings.LastIndex(line, "25") + 2 + strings.LastIndex(line, "26")) / 2
 			continue
 		}
 		if quantityStart == 0 || !pointNumber.MatchString(strings.TrimSpace(line)) || i+1 >= len(lines) {
@@ -196,6 +197,11 @@ func statementRows(page string) []waterRow {
 			addr += " " + waterColumn([]rune(lines[i]), 0, addrEnd)
 		}
 		runes := []rune(line)
+		// A separate zero charge with no billed volume contributes nothing.
+		amount := numeric(waterColumn(runes, amountStart, len(runes)))
+		if waterColumn(runes, quantityStart, amountStart) == "" && amount != "" && strings.Trim(amount, "0.") == "" {
+			service = "" // Keep the address when checking for multiple premises.
+		}
 		cols := cells.Split(waterColumn(runes, quantityStart, len(runes)), -1)
 		var v Value
 		if len(cols) == 2 && (runes[quantityStart-1] == ' ' || runes[quantityStart] == ' ') {

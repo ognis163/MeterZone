@@ -181,7 +181,7 @@
 {{end}}
 {{define "reset-dialog"}}
 <button class="btn btn-danger" type="button" data-open-reset>{{if .}}Удалить все показания объекта{{else}}Сбросить базу данных{{end}}</button>
-<dialog id="reset-dialog" aria-labelledby="reset-title">
+<dialog id="reset-dialog" class="app-dialog" aria-labelledby="reset-title">
   <form method="post" action="{{if .}}/objects/{{.ID}}/reset-readings{{else}}/settings/reset{{end}}">
     <h2 id="reset-title">{{if .}}Удалить все показания объекта «{{.Title}}»?{{else}}Сбросить всю базу данных?{{end}}</h2>
     <p>{{if .}}История показаний всех приборов этого объекта будет удалена за весь период.{{else}}Все объекты и настройки будут удалены. Приложение откроется с пустой базой.{{end}}</p>

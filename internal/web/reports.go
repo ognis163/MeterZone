@@ -325,19 +325,26 @@ func (s *Server) handleSendReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	back := "/reports/preview?" + req.query().Encode()
+	sendError := func() {
+		if r.Header.Get("X-MeterZone-Form") == "1" {
+			http.Error(w, "Не удалось отправить письмо. Проверьте настройки почты и адрес получателя.", http.StatusBadRequest)
+			return
+		}
+		s.redirect(w, r, back+"&err=send")
+	}
 	cfg := s.loadSMTP()
 	if err := cfg.config().Validate(); err != nil {
-		s.redirect(w, r, back+"&err=send")
+		sendError()
 		return
 	}
 	toEmail := strings.TrimSpace(r.FormValue("email"))
 	if !validEmail(toEmail) || toEmail == "" {
-		s.redirect(w, r, back+"&err=send")
+		sendError()
 		return
 	}
 	pdf, err := docgen.PDF(req.doc, s.Font)
 	if err != nil {
-		s.redirect(w, r, back+"&err=send")
+		sendError()
 		return
 	}
 	name := req.fileName()
@@ -356,7 +363,7 @@ func (s *Server) handleSendReport(w http.ResponseWriter, r *http.Request) {
 		noun, req.obj.Title(), period, name)
 	if err := mail.Send(cfg.config(), toEmail, subject, body, name, pdf); err != nil {
 		log.Printf("отправка письма %s: %v", toEmail, err)
-		s.redirect(w, r, back+"&err=send")
+		sendError()
 		return
 	}
 	s.redirect(w, r, back+"&ok=sent")

@@ -39,6 +39,7 @@
           channel?.postMessage({url, paid, revision});
         } catch (err) {
           status.textContent = err.message || "Не удалось сохранить оплату";
+          showFormNotice(status.textContent);
         } finally {
           button.disabled = false;
         }
@@ -214,6 +215,7 @@
     return new Promise(function (resolve) {
       (function wait() {
         if (inflight === 0 && !Object.keys(pending).length) {
+          if (failedMeters.size) showFormNotice("Проверьте несохранённые показания перед продолжением.");
           resolve(failedMeters.size === 0);
           return;
         }
@@ -361,20 +363,12 @@
     });
   }
 
-  qa("form[data-confirm]").forEach(function (form) {
-    form.addEventListener("submit", function (e) {
-      if (!window.confirm(form.getAttribute("data-confirm"))) {
-        e.preventDefault();
-      }
-    });
-  });
-
   // Перед отправкой письма дожидаемся автосохранения.
   qa("form[data-send-report]").forEach(function (form) {
     form.addEventListener("submit", function (e) {
       if (inflight === 0 && !Object.keys(pending).length && failedMeters.size === 0) return;
       e.preventDefault();
-      waitForSaves().then(function (ok) { if (ok) form.submit(); });
+      waitForSaves().then(function (ok) { if (ok) form.requestSubmit(e.submitter || undefined); });
     });
   });
 

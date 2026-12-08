@@ -27,7 +27,7 @@
         status.textContent = 'Отправка…';
         await post('/mail', new URLSearchParams(new FormData(mail)));
         status.textContent = 'Письмо отправлено.';
-      } catch (err) { status.textContent = err.message; }
+      } catch (err) { status.textContent = err.message; showFormNotice(err.message); }
       finally { button.disabled = false; }
     };
     return;
@@ -246,7 +246,7 @@
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 30000);
       archiveStatus.textContent = '';
-    } catch (err) { archiveStatus.textContent = err.message; }
+    } catch (err) { archiveStatus.textContent = err.message; showFormNotice(err.message); }
     finally {
       downloading = false;
       download.disabled = ![...files.values()].some(group => group.length);
@@ -264,7 +264,9 @@
         if (preparingAdvance) return;
         const note = service(kind).querySelector('[data-source]');
         if (selected.some(file => file.size > 12 * 1024 ** 2)) {
-          note.textContent = 'Выберите файлы до 12 МБ каждый.'; return;
+          note.textContent = 'Выберите файлы до 12 МБ каждый.';
+          showFormNotice(note.textContent);
+          return;
         }
         preparingAdvance = picker.disabled = issue.disabled = true;
         listFiles();
@@ -282,6 +284,7 @@
               totalBytes += file.size;
               if (totalBytes > 30 * 1024 ** 2) {
                 note.textContent = 'Выберите файлы до 12 МБ каждый, суммарно до 30 МБ.';
+                showFormNotice(note.textContent);
                 return;
               }
               unique.push(file);
@@ -294,6 +297,7 @@
           selected = unique;
         } catch (err) {
           note.textContent = 'Не удалось прочитать файл. Выберите PDF ещё раз.';
+          showFormNotice(note.textContent);
           return;
         } finally {
           preparingAdvance = picker.disabled = false;
@@ -306,7 +310,9 @@
       if (selected.some(f => f.size > 12 * 1024 ** 2) || totalBytes > 30 * 1024 ** 2) {
         listFiles();
         const target = kind === 'receipt' ? status : service(kind).querySelector('[data-source]');
-        target.textContent = 'Выберите файлы до 12 МБ каждый, суммарно до 30 МБ.'; return;
+        target.textContent = 'Выберите файлы до 12 МБ каждый, суммарно до 30 МБ.';
+        showFormNotice(target.textContent);
+        return;
       }
       if (kind === 'receipt') {
         files.set(kind, [...(files.get(kind) || []), ...selected]); listFiles(); return;
@@ -351,9 +357,13 @@
           : 'Проверьте и заполните нераспознанные поля.';
         if (v.AddressTable) note.textContent = complete ? 'Из PDF по адресу объекта · проверьте значения'
           : 'Проверьте адрес в карточке объекта. Однозначная строка с объёмом и суммой не найдена.';
+        if (!complete) showFormNotice(note.textContent);
         if (skipped) note.textContent += ' Повторные файлы пропущены: ' + skipped + '.';
       } catch (err) {
-        if (pending.get(kind) === controller) note.textContent = 'Не удалось извлечь значения. Заполните поля вручную.';
+        if (pending.get(kind) === controller) {
+          note.textContent = 'Не удалось извлечь значения. Заполните поля вручную.';
+          showFormNotice(note.textContent);
+        }
       } finally {
         if (pending.get(kind) === controller) {
           pending.delete(kind);
@@ -394,7 +404,9 @@
       location.replace(path);
     } catch (err) {
       for (const [control, disabled] of controls) control.disabled = disabled;
-      status.textContent = err.message; issuing = false; issue.disabled = false;
+      status.textContent = err.message;
+      showFormNotice(err.message);
+      issuing = false; issue.disabled = false;
     }
   };
 })();
