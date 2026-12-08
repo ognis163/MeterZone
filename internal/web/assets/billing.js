@@ -5,6 +5,41 @@
   month.addEventListener('change', () => {
     if (month.value && month.validity.valid) location.assign(path.slice(0, path.lastIndexOf('/') + 1) + month.value);
   });
+  async function chooseRecognition(value) {
+    const choices = value.Candidates || [];
+    if (choices.length <= 1) return value;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'app-dialog';
+    const title = document.createElement('h2');
+    title.textContent = 'Выберите строку квитанции';
+    const list = document.createElement('div');
+    list.className = 'bill-stack';
+    dialog.append(title, list);
+    document.body.append(dialog);
+    return new Promise(resolve => {
+      let selected = null;
+      for (const candidate of choices) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn btn-ghost';
+        button.textContent = candidate.Row.trim() + ' · Количество ' +
+          (candidate.Quantity || '—') + ' · Сумма ' + candidate.Amount;
+        button.onclick = () => { selected = candidate; dialog.close(); };
+        list.append(button);
+      }
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'btn';
+      cancel.textContent = 'Заполнить вручную';
+      cancel.onclick = () => dialog.close();
+      list.append(cancel);
+      dialog.addEventListener('close', () => {
+        dialog.remove();
+        resolve(selected ? {...value, ...selected, Candidates: []} : {Quantity:'', Amount:''});
+      }, {once:true});
+      dialog.showModal();
+    });
+  }
   async function post(url, body, options = {}) {
     const response = await fetch(path + url, {method: 'POST', body, ...options});
     if (!response.ok) throw new Error((await response.text()).trim() || 'Ошибка запроса');
@@ -329,7 +364,7 @@
       try {
         const values = await Promise.all(selected.map(async file => {
           const res = await post('/recognize/' + kind, file, {signal:controller.signal});
-          const value = await res.json();
+          const value = await chooseRecognition(await res.json());
           if (kind === 'power_advance' && value.Amount) {
             advanceAmounts.set(file, Math.round(Number(value.Amount) * 100));
           }

@@ -68,6 +68,7 @@ func (s *Server) billingRoutes(mux *http.ServeMux) {
 	}
 	route("GET /objects/{id}/billing", s.billSetup)
 	route("POST /objects/{id}/billing", s.billSaveSetup)
+	route("POST /objects/{id}/billing/test-recognition", s.billTestRecognition)
 	route("GET /objects/{id}/billing/signature", s.billSignature)
 	const path = "/o/{id}/billing/{month}"
 	route("GET "+path, s.billMonth)
@@ -110,14 +111,15 @@ func (q billRequest) token() string {
 
 type setupData struct {
 	Base
-	Object   model.Object
-	Month    string
-	Settings store.BillingSettings
-	Services []billing.Service
+	Object       model.Object
+	Month        string
+	Settings     store.BillingSettings
+	Services     []billing.Service
+	RuleServices []billing.Service
 }
 
 func (s *Server) billSetup(w http.ResponseWriter, r *http.Request, q billRequest) error {
-	s.render(w, 200, "billing_setup", setupData{s.base("Конструктор счёта и акта", "objects"), q.obj, q.p.String(), q.b, billing.Services})
+	s.render(w, 200, "billing_setup", setupData{Base: s.base("Конструктор счёта и акта", "objects"), Object: q.obj, Month: q.p.String(), Settings: q.b, Services: billing.Services, RuleServices: append(append([]billing.Service{}, billing.Services...), billing.Service{ID: "power_bill", Name: "Счёт за электроэнергию"}, billing.Service{ID: "power_advance", Name: "Аванс за электроэнергию"})})
 	return nil
 }
 func (s *Server) billSignature(w http.ResponseWriter, r *http.Request, q billRequest) error {
@@ -136,6 +138,14 @@ func (s *Server) billSaveSetup(w http.ResponseWriter, r *http.Request, q billReq
 	defer r.MultipartForm.RemoveAll()
 	val := func(k string) string { return strings.TrimSpace(r.PostFormValue(k)) }
 	c := billing.Config{Enabled: val("enabled") == "on", Seller: val("seller"), Bank: val("bank"), Buyer: val("buyer"), Basis: val("basis"), Act: val("act"), Email: val("email"), Subject: val("subject"), Body: val("body"), Services: r.MultipartForm.Value["service"]}
+	c.RecognitionRules = map[string]billing.ExtractionRule{}
+	for _, id := range []string{"power", "power_bill", "power_advance", "heat", "hot", "cold", "impact", "sewer"} {
+		rule := readExtractionRule(r, id)
+		if err := rule.Validate(); err != nil {
+			return err
+		}
+		c.RecognitionRules[id] = rule
+	}
 	c.PowerWithAdvance = val("power_mode") == "with_advance"
 	c.Start, _ = strconv.Atoi(val("start"))
 	if q.b.Issued {
@@ -280,9 +290,16 @@ func (s *Server) billRecognize(w http.ResponseWriter, r *http.Request, q billReq
 	if address == "" {
 		address = q.obj.Name
 	}
-	v, err := billing.Recognize(r.Context(), kind, address, data)
+	v, err := billing.RecognizeWithRule(r.Context(), kind, address, data, q.b.Config.RecognitionRules[kind])
 	if err != nil {
 		return err
+	}
+	for i := range v.Candidates {
+		for service := range v.Candidates[i].Water {
+			if !q.b.Config.Selected(service) {
+				delete(v.Candidates[i].Water, service)
+			}
+		}
 	}
 	for service := range v.Water {
 		if !q.b.Config.Selected(service) {
@@ -644,4 +661,43 @@ func (s *Server) billEdit(w http.ResponseWriter, r *http.Request, q billRequest)
 		Path:     q.path(),
 	})
 	return nil
+}
+
+func readExtractionRule(r *http.Request, id string) billing.ExtractionRule {
+	value := func(k string) string { return strings.TrimSpace(r.FormValue("rule_" + id + "_" + k)) }
+	return billing.ExtractionRule{Enabled: value("enabled") == "on", Name: value("name"), Match: value("match"), Filter: value("filter"), QuantityColumn: value("quantity"), AmountColumn: value("amount"), Address: value("address") == "on"}
+}
+func (s *Server) billTestRecognition(w http.ResponseWriter, r *http.Request, q billRequest) error {
+	if err := r.ParseMultipartForm(1 << 20); err != nil {
+		return err
+	}
+	defer r.MultipartForm.RemoveAll()
+	file, _, err := r.FormFile("sample")
+	if err != nil {
+		return errors.New("Загрузите образец PDF.")
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 12<<20+1))
+	if err != nil || len(data) > 12<<20 || http.DetectContentType(data) != "application/pdf" {
+		return errors.New("Выберите PDF до 12 МБ.")
+	}
+	text, err := billing.ExtractText(r.Context(), data)
+	if err != nil {
+		return err
+	}
+	rule := readExtractionRule(r, r.FormValue("kind"))
+	rule.Enabled = true
+	address := q.obj.Address
+	if strings.TrimSpace(address) == "" {
+		address = q.obj.Name
+	}
+	result, err := billing.ApplyExtractionRule(text, address, rule)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	return json.NewEncoder(w).Encode(struct {
+		Text   string
+		Result billing.Recognition
+	}{text, result})
 }

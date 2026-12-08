@@ -23,6 +23,7 @@ var Services = []Service{
 }
 
 type Config struct {
+	RecognitionRules                                      map[string]ExtractionRule
 	Enabled                                               bool
 	PowerWithAdvance                                      bool
 	Seller, Bank, Buyer, Basis, Act, Email, Subject, Body string

@@ -16,6 +16,26 @@
 <option value="monthly">Итого за месяц</option>
 <option value="with_advance" {{if .Settings.Config.PowerWithAdvance}}selected{{end}}>Счёт за предыдущий месяц + аванс за расчётный</option>
 </select></label></section>
+<section class="panel form-section bill-stack" data-recognition-setup data-test-url="/objects/{{.Object.ID}}/billing/test-recognition">
+<h2>Распознавание квитанций</h2>
+<p class="muted">Настройка действует для этого объекта. Укажите текст строки услуги и названия столбцов. Вместо названия можно указать номер столбца, начиная с 1, включая адрес и описание. Проверьте результат на образце перед сохранением.</p>
+{{range .RuleServices}}{{$id := .ID}}{{$rule := index $.Settings.Config.RecognitionRules .ID}}
+<details class="panel form-section" data-rule="{{$id}}"><summary>{{.Name}}</summary>
+<div class="bill-stack">
+<label class="bill-check"><input type="checkbox" name="rule_{{$id}}_enabled" {{if $rule.Enabled}}checked{{end}}>Использовать мою настройку</label>
+<label>Название поставщика или формата<input name="rule_{{$id}}_name" maxlength="300" value="{{$rule.Name}}"></label>
+<label>Искать строку с текстом<input name="rule_{{$id}}_match" maxlength="300" value="{{$rule.Match}}" placeholder="Например, ХВС"></label>
+<label>Дополнительный текст в этой строке<input name="rule_{{$id}}_filter" maxlength="300" value="{{$rule.Filter}}" placeholder="Лицевой счёт или другой отличительный текст"></label>
+<label class="bill-check"><input type="checkbox" name="rule_{{$id}}_address" {{if $rule.Address}}checked{{end}}>Первый столбец содержит адрес объекта</label>
+<label>Столбец количества<input name="rule_{{$id}}_quantity" maxlength="300" value="{{$rule.QuantityColumn}}" placeholder="Название или номер. Пусто — только сумма"></label>
+<label>Столбец суммы<input name="rule_{{$id}}_amount" maxlength="300" value="{{$rule.AmountColumn}}" placeholder="Например, Сумма с НДС"></label>
+<label>Образец PDF<input type="file" data-rule-sample accept="application/pdf"></label>
+<button type="button" class="btn btn-ghost" data-rule-test>Проверить на образце</button>
+<p role="status" data-rule-result></p>
+<details><summary>Текст и столбцы образца</summary><pre data-rule-text style="white-space:pre;overflow:auto;max-height:24rem;font-size:12px"></pre></details>
+</div></details>{{end}}
+<p class="muted">Для поиска по адресу он должен находиться в первом столбце той же строки, что услуга. Для сканов загрузите PDF с распознанным текстом.</p>
+</section>
 <section class="panel form-section bill-stack"><h2>Нумерация</h2>
 <label>Стартовый номер для объекта<input type="number" name="start" min="1" max="999999999" required value="{{.Settings.Config.Start}}" {{if .Settings.Issued}}readonly{{end}}></label>
 <p class="muted">Следующая пара документов · №{{printf "%05d" .Settings.Next}}</p>
@@ -28,4 +48,4 @@
 <label>Шаблон текста<textarea name="body" rows="4" maxlength="3000">{{.Body}}</textarea></label>
 <p class="muted">{объект} · {месяц} · {год} · {номер} · {сумма}</p>{{end}}
 <button class="btn btn-primary">Сохранить и открыть показания</button></section>
-</form>{{end}}
+</form><script defer src="/assets/recognition-setup.js?v={{.AssetVersion}}"></script>{{end}}

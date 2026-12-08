@@ -21,12 +21,13 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 }
 
 type Recognition struct {
+	Candidates []ExtractionCandidate
 	Value
 	Water        map[string]Value `json:",omitempty"`
 	AddressTable bool             `json:",omitempty"`
 }
 
-func Recognize(ctx context.Context, id, address string, data []byte) (Recognition, error) {
+func ExtractText(ctx context.Context, data []byte) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "pdftotext", "-f", "1", "-l", "20", "-layout", "-enc", "UTF-8", "-", "-")
@@ -34,14 +35,38 @@ func Recognize(ctx context.Context, id, address string, data []byte) (Recognitio
 	var out cappedBuffer
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
-		return Recognition{}, fmt.Errorf("не удалось извлечь текст PDF")
+		return "", fmt.Errorf("не удалось извлечь текст PDF")
+	}
+	if strings.TrimSpace(out.String()) == "" {
+		return "", errors.New("В PDF нет текста. Для скана загрузите PDF с распознанным текстом.")
+	}
+	return out.String(), nil
+}
+func Recognize(ctx context.Context, id, address string, data []byte) (Recognition, error) {
+	return RecognizeWithRule(ctx, id, address, data, ExtractionRule{})
+}
+func RecognizeWithRule(ctx context.Context, id, address string, data []byte, rule ExtractionRule) (Recognition, error) {
+	text, err := ExtractText(ctx, data)
+	if err != nil {
+		return Recognition{}, err
+	}
+	if rule.Enabled {
+		return ApplyExtractionRule(text, address, rule)
 	}
 	if id == "cold" || id == "impact" || id == "sewer" {
-		if water, ok := recognizeWater(out.String(), address); ok {
-			return Recognition{Value: water[id], Water: water, AddressTable: true}, nil
+		if water, ok := recognizeWater(text, address); ok {
+			result := Recognition{Value: water[id], Water: water, AddressTable: true}
+			if water[id].Amount == "" {
+				result.Candidates = waterCandidates(text, address, id)
+				if len(result.Candidates) == 1 {
+					result.Value = result.Candidates[0].Value
+					result.Water = result.Candidates[0].Water
+				}
+			}
+			return result, nil
 		}
 	}
-	return Recognition{Value: recognizeText(id, out.String())}, nil
+	return Recognition{Value: recognizeText(id, text)}, nil
 }
 
 var cells = regexp.MustCompile(`\s{2,}|\t`)
