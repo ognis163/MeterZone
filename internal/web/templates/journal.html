@@ -81,7 +81,7 @@
  <div class="journal-list-head" aria-hidden="true"><span>Месяц</span><span>Переданные показания</span><span>Начисления</span><span>Счёт и акт</span></div>
  {{range .Rows}}{{$month:=.Period}}
  <details class="journal-month">
-  <summary><strong>{{.Label}}</strong><span class="journal-reading-values">{{range .Cells}}<span>{{.Short}} <b>{{if .Reading}}{{.Reading}}{{else}}—{{end}}</b>{{if .Consumption}} <small class="muted">({{.Consumption}} {{.Unit}})</small>{{end}}</span>{{end}}</span><span>{{if .Bill}}{{.Bill.Total}}{{else}}—{{end}}</span><span>{{with .Bill}}Сформированы · №{{.Number}}<br>{{template "invoice-status" .}}{{else}}Не сформированы{{end}}</span>{{template "icon-chevron"}}</summary>
+  <summary><strong>{{.Label}}</strong><span class="journal-reading-values">{{range .Cells}}<span>{{.Short}} <b>{{if .Reading}}{{.Reading}}{{else}}—{{end}}</b>{{if .Consumption}} <small class="muted">({{.Consumption}} {{.Unit}})</small>{{end}}</span>{{end}}</span><span>{{with .Bill}}{{template "invoice-status" .}}{{else}}—{{end}}</span><span>{{with .Bill}}Сформированы · №{{.Number}}{{else}}Не сформированы{{end}}</span>{{template "icon-chevron"}}</summary>
   <div class="journal-month-detail">
    <section class="journal-month-readings">
     <div class="journal-detail-heading"><h2>Показания</h2><a href="{{.Href}}" class="btn btn-ghost btn-sm" data-wait-save>Открыть показания {{template "icon-right"}}</a></div>
@@ -92,7 +92,7 @@
    </section>
    <section class="journal-month-invoice bill-stack">
     {{if .Bill}}{{with .Bill}}
-     <div class="journal-detail-heading"><div><h2>Счёт и акт №{{.Number}}</h2><small class="muted">{{.Date}}</small></div><strong class="journal-invoice-total">{{.Total}}</strong></div>
+     <div class="journal-detail-heading"><div><h2>Счёт и акт №{{.Number}}</h2><small class="muted">{{.Date}}</small></div><strong class="journal-invoice-total">{{template "invoice-status" .}}</strong></div>
      {{template "invoice-payment" .}}
      <div class="bill-file-actions"><a class="btn btn-primary btn-sm" href="/o/{{$.Object.ID}}/billing/{{.Month}}">Открыть счёт и акт</a><a class="btn btn-ghost btn-sm" href="/o/{{$.Object.ID}}/billing/{{.Month}}/files/all">{{template "icon-download"}}Комплект ZIP</a></div>
      {{if .SentAt}}<p class="journal-mail-state muted">Письмо отправлено · {{.SentAt}}</p>{{else}}<p class="journal-mail-state muted">Письмо ещё не отправлено</p>{{end}}

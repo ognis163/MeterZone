@@ -15,7 +15,9 @@
       for (const badge of qa("[data-status-for]")) {
         if (badge.dataset.statusFor !== url || badge.dataset.revision !== revision) continue;
         badge.dataset.paid = String(paid);
-        badge.textContent = paid ? "Оплачен" : badge.dataset.sent === "true" ? "Отправлен" : "Не отправлен";
+        const statusLabel = paid ? "Оплачен" : badge.dataset.sent === "true" ? "Отправлен" : "Не отправлен";
+        badge.title = statusLabel;
+        badge.setAttribute("aria-label", badge.textContent + " · " + statusLabel);
       }
       for (const button of payments) {
         if (button.dataset.invoicePayment !== url || button.dataset.revision !== revision) continue;

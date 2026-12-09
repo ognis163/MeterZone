@@ -117,7 +117,7 @@ func TestBillingChargesAndPayment(t *testing.T) {
 			if value == "1" {
 				wantStatus = "Оплачен"
 			}
-			if !strings.Contains(body, `data-sent="false">`+wantStatus+`</span>`) {
+			if !strings.Contains(body, `data-sent="false" title="`+wantStatus+`"`) {
 				t.Fatalf("%s missing invoice status %q", path, wantStatus)
 			}
 			if strings.Contains(body, "data-money-grid") || strings.Contains(body, "data-money-row") {
@@ -136,7 +136,7 @@ func TestBillingChargesAndPayment(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{entry, journal} {
-		if page := request(t, h, "GET", path, nil, "").Body.String(); !strings.Contains(page, `data-paid="false" data-sent="true">Отправлен</span>`) {
+		if page := request(t, h, "GET", path, nil, "").Body.String(); !strings.Contains(page, `data-paid="false" data-sent="true" title="Отправлен"`) {
 			t.Fatalf("%s missing sent status", path)
 		}
 	}

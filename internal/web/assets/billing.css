@@ -60,10 +60,10 @@
 
 .billing-journal-list{display:grid}
 .journal-print-actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
-.invoice-status{display:inline-flex;align-items:center;gap:.45em;white-space:nowrap;color:var(--ink)}
-.invoice-status::before{content:"";width:.7em;height:.7em;border-radius:50%;background:#d94b47}
-.invoice-status[data-sent=true]::before{background:#e5ae16}
-.invoice-status[data-paid=true]::before{background:#218449}
+.invoice-status{display:inline-block;padding:2px 5px;border-radius:5px;white-space:nowrap;font-weight:600;font-variant-numeric:tabular-nums;background:#fbe2df;color:#9e2924;cursor:default}
+
+.invoice-status[data-sent=true]{background:#fff0bd;color:#765500}
+.invoice-status[data-paid=true]{background:#d9efdf;color:#216438}
 .journal-print-object{display:none}
 @media print {
  .journal-top,.journal-panel .journal-print-actions,.journal-panel .btn,.journal-panel .bill-payment,.journal-month>summary>.ico{display:none!important}
@@ -73,7 +73,7 @@
  .journal-panel .journal-month>summary>*{grid-area:auto}
  .journal-month>summary{break-inside:avoid}
  .journal-panel .invoice-status{color:black}
- .invoice-status::before{print-color-adjust:exact}
+ .invoice-status{print-color-adjust:exact}
 }
 @page journal{size:A4;margin:14mm}
 .journal-list-head,.journal-month>summary{display:grid;grid-template-columns:1.1fr 2fr 1fr 1fr 18px;gap:12px;align-items:center}
