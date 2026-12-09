@@ -116,6 +116,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /o/{id}/clear", s.handleClearMonth)
 
 	mux.HandleFunc("GET /journal", s.handleJournal)
+	mux.HandleFunc("GET /o/{id}/journal.csv", s.handleJournalCSV)
 	mux.HandleFunc("GET /journal/print", s.handleReadingsPrint)
 
 	mux.HandleFunc("GET /reports", s.handleReportsForm)

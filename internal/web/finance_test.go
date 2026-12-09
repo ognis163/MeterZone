@@ -113,6 +113,13 @@ func TestBillingChargesAndPayment(t *testing.T) {
 					t.Fatalf("%s missing %q", path, want)
 				}
 			}
+			wantStatus := "Не отправлен"
+			if value == "1" {
+				wantStatus = "Оплачен"
+			}
+			if !strings.Contains(body, `data-sent="false">`+wantStatus+`</span>`) {
+				t.Fatalf("%s missing invoice status %q", path, wantStatus)
+			}
 			if strings.Contains(body, "data-money-grid") || strings.Contains(body, "data-money-row") {
 				t.Fatal("manual charges editor still visible")
 			}
@@ -120,6 +127,18 @@ func TestBillingChargesAndPayment(t *testing.T) {
 	}
 	if setPaid(payment, "invalid") != 400 || setPaid("/o/2/billing/2026-09/payment", "1") != 404 {
 		t.Fatal("invalid payment accepted")
+	}
+	pkg, err := st.BillingPackage(1, period.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkBillingSent(1, period.String(), pkg); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{entry, journal} {
+		if page := request(t, h, "GET", path, nil, "").Body.String(); !strings.Contains(page, `data-paid="false" data-sent="true">Отправлен</span>`) {
+			t.Fatalf("%s missing sent status", path)
+		}
 	}
 	water := request(t, h, "GET", journal+"&scope=water", nil, "").Body.String()
 	if !strings.Contains(water, "300,50 ₽") || strings.Contains(water, "2 000,10 ₽") {
@@ -131,6 +150,15 @@ func TestBillingChargesAndPayment(t *testing.T) {
 	csv := request(t, h, "GET", "/export.csv?object=1&kind=charges&from=2026-09&to=2026-09&scope=water", nil, "").Body.String()
 	if !strings.Contains(csv, ";300,5;300,5;300,5;0") || strings.Contains(csv, "2 000,1") {
 		t.Fatal(csv)
+	}
+	full := request(t, h, "GET", "/o/1/journal.csv", nil, "")
+	for _, want := range []string{"2026-09;Счёт и акт;", ";3 300,85;Оплачен;", "2026-09;Начисление;", ";300,50;300,50", ";Показания;", ";Показания дубля;"} {
+		if full.Code != 200 || !strings.Contains(full.Body.String(), want) {
+			t.Fatalf("full journal missing %q", want)
+		}
+	}
+	if strings.Contains(full.Body.String(), "Магазин") {
+		t.Fatal("full journal included another object")
 	}
 	report := request(t, h, "GET", "/reports/preview?object=1&kind=charges&from=2026-09&to=2026-09&scope=energy", nil, "")
 	if report.Code != 200 || !strings.Contains(report.Body.String(), "3 000,35") {

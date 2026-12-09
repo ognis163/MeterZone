@@ -748,8 +748,9 @@ func (s *Server) handleJournal(w http.ResponseWriter, r *http.Request) {
 			IsCurrent: p == today,
 		}
 		for _, rsc := range resources {
-			cell := journalCellView{Resource: rsc, Short: rsc.Short(), Unit: rsc.Unit()}
-			var reading float64
+			cell := journalCellView{Resource: rsc, Short: journalResourceName(rsc), Unit: rsc.Unit()}
+			var reading, usage float64
+			hasUsage := false
 			hasReading := false
 			for _, section := range row.Readings {
 				for _, item := range section.Rows {
@@ -757,6 +758,10 @@ func (s *Server) handleJournal(w http.ResponseWriter, r *http.Request) {
 						continue
 					}
 					data.HasMonths = true
+					if !item.IsSub && item.HasDiff {
+						usage = model.Round3(usage + item.Diff)
+						hasUsage = true
+					}
 					if !item.IsSub && !superseded[p.String()][item.Meter.ID] {
 						reading = model.Round3(reading + item.Curr)
 						hasReading = true
@@ -765,6 +770,9 @@ func (s *Server) handleJournal(w http.ResponseWriter, r *http.Request) {
 			}
 			if hasReading {
 				cell.Reading = model.FormatValue(reading)
+			}
+			if hasUsage {
+				cell.Consumption = model.FormatValue(usage)
 			}
 			row.Cells = append(row.Cells, cell)
 		}

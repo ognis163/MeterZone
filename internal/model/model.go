@@ -152,13 +152,10 @@ func (m Meter) IsSub() bool { return m.ParentID > 0 }
 
 // Title — название прибора в интерфейсе и документах.
 func (m Meter) Title() string {
-	if m.Label != "" {
-		return m.Label
+	if label := strings.TrimSpace(m.Label); label != "" {
+		return label
 	}
-	if m.Brand != "" {
-		return m.Brand
-	}
-	return m.Resource.Label()
+	return "Помещение"
 }
 
 // Detail — марка и заводской номер одной строкой.

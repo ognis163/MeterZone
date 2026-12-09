@@ -116,7 +116,7 @@
       <div class="section-head"><h2>Счета и Акты</h2></div>
       <p class="muted">{{.Period.Label}}{{if .BillingStatus.Saved}} · №{{.BillingStatus.Number}}{{end}}</p>
       {{if .BillingStatus.Saved}}
-      <p>✓ Счёт и акт сохранены</p>
+      <p>Счёт и акт сформированы · {{template "invoice-status" .BillingStatus.BillingJournalRow}}</p>
       <p>Файлы · {{.BillingStatus.Attachments}}</p>
       {{if .BillingStatus.SentAt}}<p>✓ Письмо отправлено · {{.BillingStatus.SentAt}}</p>{{else}}<p class="muted">Письмо ещё не отправлено</p>{{end}}
       {{else}}<p class="muted">Счёт и акт за этот месяц ещё не сформированы</p>{{end}}

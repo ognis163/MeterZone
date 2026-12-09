@@ -12,6 +12,11 @@
   if (payments.length) {
     const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("meterzone-invoice-payments") : null;
     function displayPayment(url, paid, revision) {
+      for (const badge of qa("[data-status-for]")) {
+        if (badge.dataset.statusFor !== url || badge.dataset.revision !== revision) continue;
+        badge.dataset.paid = String(paid);
+        badge.textContent = paid ? "Оплачен" : badge.dataset.sent === "true" ? "Отправлен" : "Не отправлен";
+      }
       for (const button of payments) {
         if (button.dataset.invoicePayment !== url || button.dataset.revision !== revision) continue;
         button.setAttribute("aria-pressed", String(paid));

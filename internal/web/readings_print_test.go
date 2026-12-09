@@ -25,6 +25,18 @@ func TestSubmittedReadingsPrint(t *testing.T) {
 			}
 		}
 	}
+	journal := request(t, h, http.MethodGet, "/journal?object="+itoa(obj.ID)+"&from=2026-03&to=2026-03&scope=energy", nil, "").Body.String()
+	for _, want := range []string{"Электро <b>125</b>", "(15 кВт·ч)", "Помещение", "Печать таблицы", "Весь журнал CSV"} {
+		if !strings.Contains(journal, want) {
+			t.Fatalf("journal missing %q", want)
+		}
+	}
+	full := request(t, h, http.MethodGet, "/o/"+itoa(obj.ID)+"/journal.csv", nil, "").Body.String()
+	for _, want := range []string{"2025-12;Показания;", "2026-03;Показания;Электро;Помещение;energy-123;110;125;15;кВт·ч", "ХВС;Помещение"} {
+		if !strings.Contains(full, want) {
+			t.Fatalf("full journal missing %q", want)
+		}
+	}
 	target := "/journal/print?object=" + itoa(obj.ID) + "&from=2026-01&to=2026-03&scope=water"
 	rr := request(t, h, http.MethodGet, target, nil, "")
 	body := rr.Body.String()

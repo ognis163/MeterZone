@@ -22,6 +22,13 @@ type ribbonMonthView struct {
 	Has     bool
 }
 
+func journalResourceName(r model.Resource) string {
+	if r.IsEnergy() {
+		return "Электро"
+	}
+	return r.Short()
+}
+
 func journalHref(objID int64, from, to model.Period, scope string, dupOn bool) string {
 	q := url.Values{}
 	q.Set("object", strconv.FormatInt(objID, 10))

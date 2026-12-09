@@ -47,6 +47,16 @@ type BillingJournalRow struct {
 	Revision                                  string
 }
 
+func (r BillingJournalRow) StatusLabel() string {
+	if r.Paid {
+		return "Оплачен"
+	}
+	if r.SentAt != "" {
+		return "Отправлен"
+	}
+	return "Не отправлен"
+}
+
 type LineAmounts struct{ Charged, Received int64 }
 
 func (r BillingJournalRow) AmountsFor(line billing.Line) LineAmounts { return r.amounts[line.ID] }

@@ -62,6 +62,8 @@
 <dl class="invoice-lines">{{range .}}<div><dt>{{.Name}}{{if .Period}} за {{.Period}}{{end}}</dt><dd>{{.Amount}} ₽</dd></div>{{else}}<div>По выбранному ресурсу начислений нет.</div>{{end}}</dl>
 {{end}}
 
+{{define "invoice-status"}}<span class="invoice-status" data-status-for="/o/{{.ObjectID}}/billing/{{.Month}}/payment" data-revision="{{.Revision}}" data-paid="{{.Paid}}" data-sent="{{if .SentAt}}true{{else}}false{{end}}">{{.StatusLabel}}</span>{{end}}
+
 {{define "invoice-payment"}}
 <div class="bill-payment">
 <button type="button" class="invoice-payment-toggle" data-invoice-payment="/o/{{.ObjectID}}/billing/{{.Month}}/payment" aria-pressed="{{.Paid}}" data-revision="{{.Revision}}" aria-label="Оплата счёта №{{.Number}} за {{.Label}}"><span class="invoice-payment-unpaid" aria-hidden="true">{{if .PartiallyPaid}}Частично{{else}}Не оплачено{{end}}</span><span class="invoice-payment-paid" aria-hidden="true">Оплачено</span><span class="sr-only" data-payment-label>{{if .Paid}}Оплачено{{else if .PartiallyPaid}}Частично оплачено{{else}}Не оплачено{{end}}</span></button>

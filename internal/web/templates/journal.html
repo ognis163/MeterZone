@@ -74,18 +74,20 @@
 
 
 <section class="panel journal-panel">
- <div class="section-head"><h1>Журнал</h1><span class="muted">{{.RangeLabel}}</span></div>
- <div class="journal-print-actions"><a class="btn btn-ghost btn-sm" href="{{.WaterPrintHref}}">{{template "icon-print"}}Печать показаний воды</a><a class="btn btn-ghost btn-sm" href="{{.EnergyPrintHref}}">{{template "icon-print"}}Печать показаний электроэнергии</a></div>
+ <div class="section-head"><h1>Журнал<span class="journal-print-object"> · {{.Object.Title}}</span></h1><span class="muted">{{.RangeLabel}}</span></div>
+ <div class="journal-print-actions">
+  <button class="btn btn-ghost btn-sm" type="button" data-print>{{template "icon-print"}}Печать таблицы</button>
+  <a class="btn btn-ghost btn-sm" href="{{.WaterPrintHref}}">{{template "icon-print"}}Печать показаний воды</a><a class="btn btn-ghost btn-sm" href="{{.EnergyPrintHref}}">{{template "icon-print"}}Печать показаний электроэнергии</a></div>
  <div class="journal-list-head" aria-hidden="true"><span>Месяц</span><span>Переданные показания</span><span>Начисления</span><span>Счёт и акт</span></div>
  {{range .Rows}}{{$month:=.Period}}
  <details class="journal-month">
-  <summary><strong>{{.Label}}</strong><span class="journal-reading-values">{{range .Cells}}<span>{{.Short}} <b>{{if .Reading}}{{.Reading}}{{else}}—{{end}}</b> <small>{{.Unit}}</small></span>{{end}}</span><span>{{if .Bill}}{{.Bill.Total}}{{else}}—{{end}}</span><span>{{if .Bill}}№{{.Bill.Number}}{{else}}Не сформирован{{end}}</span>{{template "icon-chevron"}}</summary>
+  <summary><strong>{{.Label}}</strong><span class="journal-reading-values">{{range .Cells}}<span>{{.Short}} <b>{{if .Reading}}{{.Reading}}{{else}}—{{end}}</b>{{if .Consumption}} <small class="muted">({{.Consumption}} {{.Unit}})</small>{{end}}</span>{{end}}</span><span>{{if .Bill}}{{.Bill.Total}}{{else}}—{{end}}</span><span>{{with .Bill}}Сформированы · №{{.Number}}<br>{{template "invoice-status" .}}{{else}}Не сформированы{{end}}</span>{{template "icon-chevron"}}</summary>
   <div class="journal-month-detail">
    <section class="journal-month-readings">
     <div class="journal-detail-heading"><h2>Показания</h2><a href="{{.Href}}" class="btn btn-ghost btn-sm" data-wait-save>Открыть показания {{template "icon-right"}}</a></div>
     {{if .Readings}}<div class="journal-readings-scroll"><table class="journal-readings-table">
      <thead><tr><th scope="col">Прибор</th><th scope="col">Предыдущее</th><th scope="col">Переданное</th><th scope="col">Расход</th></tr></thead>
-     <tbody>{{range .Readings}}{{range .Rows}}{{if or (not .IsSub) $.DupOn}}<tr><th scope="row">{{.Meter.Resource.Short}}<small>{{.Meter.Title}}{{if or .Meter.ReplacesID .Meter.ReplacedByID}}{{if .Meter.Detail}} · {{.Meter.Detail}}{{end}}{{if .Meter.ReplacesName}} · Заменяет {{.Meter.ReplacesName}}{{end}}{{end}}{{if .IsSub}} · дубль{{end}} · {{.Meter.Resource.Unit}}</small></th><td data-label="Пред.">{{if .HasPrev}}{{fmtVal .Prev}}{{else}}—{{end}}</td><td data-label="Передано">{{if .HasCurr}}{{fmtVal .Curr}}{{else}}—{{end}}</td><td data-label="Расход">{{if .HasDiff}}{{fmtVal .Diff}}{{else}}—{{end}}</td></tr>{{end}}{{end}}{{end}}</tbody>
+     <tbody>{{range .Readings}}{{range .Rows}}{{if or (not .IsSub) $.DupOn}}<tr><th scope="row">{{if .Meter.Resource.IsEnergy}}Электро{{else}}{{.Meter.Resource.Short}}{{end}}<small>{{.Meter.Title}}{{if or .Meter.ReplacesID .Meter.ReplacedByID}}{{if .Meter.Detail}} · {{.Meter.Detail}}{{end}}{{if .Meter.ReplacesName}} · Заменяет {{.Meter.ReplacesName}}{{end}}{{end}}{{if .IsSub}} · дубль{{end}} · {{.Meter.Resource.Unit}}</small></th><td data-label="Пред.">{{if .HasPrev}}{{fmtVal .Prev}}{{else}}—{{end}}</td><td data-label="Передано">{{if .HasCurr}}{{fmtVal .Curr}}{{else}}—{{end}}</td><td data-label="Расход">{{if .HasDiff}}{{fmtVal .Diff}}{{else}}—{{end}}</td></tr>{{end}}{{end}}{{end}}</tbody>
     </table></div>{{else}}<p class="muted">У объекта нет приборов выбранного вида.</p>{{end}}
    </section>
    <section class="journal-month-invoice bill-stack">
@@ -103,7 +105,15 @@
   </div>
  </details>
  {{end}}
- <div class="journal-print-actions"><a class="btn btn-ghost btn-sm" href="{{.CSVHref}}">Показания CSV</a><a class="btn btn-ghost btn-sm" href="{{.StatementHref}}">Ведомость показаний</a>{{if .BillingRows}}<a class="btn btn-ghost btn-sm" href="{{.MoneyHref}}">Ведомость начислений</a><a class="btn btn-ghost btn-sm" href="{{.MoneyCSVHref}}">Начисления CSV</a>{{end}}</div>
+ <div class="journal-print-actions" role="group" aria-label="Скачать CSV">
+  <a class="btn btn-ghost btn-sm" href="{{.CSVHref}}">Показания CSV</a>
+  {{if .BillingRows}}<a class="btn btn-ghost btn-sm" href="{{.MoneyCSVHref}}">Начисления CSV</a>{{end}}
+  <a class="btn btn-ghost btn-sm" href="/o/{{.Object.ID}}/journal.csv" title="Все периоды и ресурсы выбранного объекта">Весь журнал CSV</a>
+ </div>
+ <div class="journal-print-actions" role="group" aria-label="Ведомости">
+  <a class="btn btn-ghost btn-sm" href="{{.StatementHref}}">Ведомость показаний</a>
+  {{if .BillingRows}}<a class="btn btn-ghost btn-sm" href="{{.MoneyHref}}">Ведомость начислений</a>{{end}}
+ </div>
  {{if not .HasMonths}}<p class="hint">За выбранный период показаний нет.</p>{{end}}
  {{if not .HasData}}<p class="hint">У объекта нет приборов учёта.</p>{{end}}
 </section>
