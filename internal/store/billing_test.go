@@ -54,7 +54,7 @@ func TestBillingRetryAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.MarkBillingSent(o.ID, month); err != nil {
+	if err := st.MarkBillingSent(o.ID, month, pack); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.SetBillingPaid(o.ID, month, true); err != nil {
@@ -81,7 +81,7 @@ func TestBillingRetryAndRecovery(t *testing.T) {
 	if status := st.BillingStatus(o.ID, month); !status.Saved || !status.Paid || status.SentAt == "" {
 		t.Fatal(status)
 	}
-	settings, err := st.BillingSettings(o.ID)
+	settings, err := st.BillingSettings(o.ID, model.Period{Year: 2026, Month: 9})
 	if err != nil || settings.Next != 125 || string(settings.Signature) != "signature" || !settings.Config.Enabled {
 		t.Fatal(settings, err)
 	}

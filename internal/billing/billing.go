@@ -102,6 +102,16 @@ type Document struct {
 }
 type Value struct{ Quantity, Amount string }
 
+const MaxNumber = 999999999
+
+func ParseNumber(raw string) (int, error) {
+	n, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 32)
+	if err != nil || n == 0 || n > MaxNumber {
+		return 0, fmt.Errorf("укажите номер счёта и акта от 1 до %d", MaxNumber)
+	}
+	return int(n), nil
+}
+
 func Money(c int64) string { return fmt.Sprintf("%s,%02d", model.FormatValue(float64(c/100)), c%100) }
 
 var decimal = regexp.MustCompile(`^[0-9]{1,9}([.,][0-9]{1,6})?$`)
@@ -123,38 +133,40 @@ func NewDocument(c Config, object string, p model.Period, date string, n int, va
 		return Document{}, fmt.Errorf("укажите дату документов")
 	}
 	d := Document{Object: object, Month: p.String(), Period: p.Accusative(), Date: model.FormatDateRu(dt), Number: fmt.Sprintf("%05d", n), Seller: c.Seller, Bank: c.Bank, Buyer: c.Buyer, Basis: c.Basis, Act: c.Act, Email: c.Email}
+	if n == 0 {
+		d.Number = ""
+	}
 	total := int64(0)
-	complete := true
 	for _, s := range c.CalculationRows(p) {
 		v := values[s.ID]
+		if strings.TrimSpace(v.Amount) == "" && (s.AmountOnly || strings.TrimSpace(v.Quantity) == "") {
+			continue
+		}
 		if s.AmountOnly {
 			v.Quantity = "1"
 		}
 		q, qok := parse(v.Quantity, 6)
 		a, aok := parse(v.Amount, 2)
-		if final && (!qok || !aok || q == 0 && a > 0) {
-			return d, fmt.Errorf("%s: проверьте количество и начисление", s.Name)
-		}
-		l := Line{Service: s.Service, Period: s.Period, Quantity: "—", Amount: "—", Price: "—"}
-		if qok {
-			l.Quantity = strings.ReplaceAll(strconv.FormatFloat(q, 'f', -1, 64), ".", ",")
-		}
-		if aok {
-			cents := int64(math.Round(a * 100))
-			total += cents
-			l.Amount = Money(cents)
-			if qok && q > 0 {
-				l.Price = Money(int64(math.Round(float64(cents) / q)))
+		if !qok || !aok || q == 0 && a > 0 {
+			if final {
+				return d, fmt.Errorf("%s: проверьте количество и начисление", s.Name)
 			}
-		} else {
-			complete = false
+			continue
+		}
+		cents := int64(math.Round(a * 100))
+		total += cents
+		l := Line{Service: s.Service, Period: s.Period, Quantity: strings.ReplaceAll(strconv.FormatFloat(q, 'f', -1, 64), ".", ","), Amount: Money(cents), Price: "—"}
+		if q > 0 {
+			l.Price = Money(int64(math.Round(float64(cents) / q)))
 		}
 		d.Lines = append(d.Lines, l)
 	}
 	d.Total = "—"
-	if complete {
+	if len(d.Lines) > 0 {
 		d.Total = Money(total) + " ₽"
 		d.Words = words(total)
+	} else if final {
+		return d, fmt.Errorf("заполните хотя бы одну услугу за выбранный месяц")
 	}
 	d.PrepareMail(c, p)
 	return d, nil

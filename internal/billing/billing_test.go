@@ -39,8 +39,8 @@ func TestPowerInvoiceAndAdvance(t *testing.T) {
 		t.Fatalf("unexpected periods %+v", d.Lines)
 	}
 	delete(values, "power_advance")
-	if _, err := NewDocument(config, "", january, "2027-01-31", 1, values, true); err == nil {
-		t.Fatal("issued without the current advance")
+	if d, err := NewDocument(config, "", january, "2027-01-31", 1, values, true); err != nil || len(d.Lines) != 1 || d.Total != "3 675,12 ₽" {
+		t.Fatal(d, err)
 	}
 }
 func TestAugustDocument(t *testing.T) {
@@ -51,7 +51,19 @@ func TestAugustDocument(t *testing.T) {
 		t.Fatalf("%+v %v", d, err)
 	}
 	delete(vals, "heat")
-	if _, err = NewDocument(Default(), "", p, "2026-08-31", 124, vals, true); err == nil {
-		t.Fatal("missing row was issued")
+	for _, final := range []bool{false, true} {
+		d, err := NewDocument(Default(), "", p, "2026-08-31", 124, vals, final)
+		if err != nil || len(d.Lines) != 1 || d.Lines[0].ID != "power" || d.Total != "9 233,62 ₽" {
+			t.Fatal(d, err)
+		}
+	}
+	for _, invalid := range []Value{{}, {Amount: "20"}, {Quantity: "2"}, {Quantity: "0", Amount: "20"}} {
+		if _, err := NewDocument(Default(), "", p, "2026-08-31", 124, map[string]Value{"heat": invalid}, true); err == nil {
+			t.Fatalf("issued invalid row %+v", invalid)
+		}
+	}
+	d, err = NewDocument(Default(), "", p, "2026-08-31", 124, map[string]Value{"heat": {"0", "0"}}, true)
+	if err != nil || len(d.Lines) != 1 || d.Total != "0,00 ₽" {
+		t.Fatal(d, err)
 	}
 }

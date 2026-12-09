@@ -52,7 +52,7 @@
 </section>
 <section class="panel form-section bill-stack"><h2>Нумерация</h2>
 <label>Стартовый номер для объекта<input type="number" name="start" min="1" max="999999999" required value="{{.Settings.Config.Start}}" {{if .Settings.Issued}}readonly{{end}}></label>
-<p class="muted">Следующая пара документов · №{{printf "%05d" .Settings.Next}}</p>
+<p class="muted">Стартовый номер получит первый комплект. Для остальных месяцев номер отсчитывается от ближайшего сохранённого комплекта.</p>
 <h2>Общая подпись исполнителя</h2><p class="muted">Одна подпись для счетов и актов всех объектов.</p>
 {{if .Settings.Signature}}<img class="bill-sign" src="/objects/{{.Object.ID}}/billing/signature" alt="Текущая подпись">{{end}}
 <label>Изображение подписи<input type="file" accept="image/png,image/jpeg" name="signature"></label>

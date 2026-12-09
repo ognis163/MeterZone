@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"indextro/internal/billing"
 	"indextro/internal/model"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -206,9 +208,17 @@ func (s *Store) SetReviewedBillingPaid(id int64, month string, paid bool, revisi
 	}
 	return tx.Commit()
 }
-func (s *Store) MarkBillingSent(id int64, month string) error {
-	_, err := s.db.Exec(`INSERT INTO billing_mail_status VALUES(?,?,?) ON CONFLICT(object_id,month) DO UPDATE SET sent_at=excluded.sent_at`, id, month, time.Now().In(s.loc).Format("02.01.2006 15:04"))
-	return err
+func (s *Store) MarkBillingSent(id int64, month string, reviewed BillingPackage) error {
+	result, err := s.db.Exec(`INSERT INTO billing_mail_status SELECT object_id,month,? FROM billing_packages
+		WHERE object_id=? AND month=? AND snapshot=?
+		ON CONFLICT(object_id,month) DO UPDATE SET sent_at=excluded.sent_at`, time.Now().In(s.loc).Format("02.01.2006 15:04"), id, month, reviewed.snapshot)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return errors.New("комплект был удалён или изменён")
+	}
+	return nil
 }
 
 type BillingSettings struct {
@@ -218,22 +228,36 @@ type BillingSettings struct {
 	Issued    bool
 }
 
-func loadBilling(q billingQuery, id int64) (BillingSettings, error) {
+func loadBilling(q billingQuery, id int64, period model.Period) (BillingSettings, error) {
 	b := BillingSettings{Config: billing.Default()}
-	var raw string
-	var last int
-	err := q.QueryRow(`SELECT COALESCE((SELECT config FROM billing_configs WHERE object_id=objects.id),''),COALESCE((SELECT image FROM billing_signature WHERE id=1),X''),COALESCE((SELECT MAX(number) FROM billing_packages WHERE object_id=objects.id),0) FROM objects WHERE id=?`, id).Scan(&raw, &b.Signature, &last)
+	var raw, anchorMonth string
+	var anchorNumber int
+	// Use the nearest issued month, preferring the earlier month at equal distance.
+	err := q.QueryRow(`SELECT COALESCE(c.config,''),COALESCE((SELECT image FROM billing_signature WHERE id=1),X''),COALESCE(p.month,''),COALESCE(p.number,0)
+		FROM objects o LEFT JOIN billing_configs c ON c.object_id=o.id
+		LEFT JOIN billing_packages p ON p.object_id=o.id
+		WHERE o.id=? ORDER BY abs(substr(p.month,1,4)*12 + substr(p.month,6,2) - ?),p.month LIMIT 1`,
+		id, period.Year*12+period.Month).Scan(&raw, &b.Signature, &anchorMonth, &anchorNumber)
 	if err == nil && raw != "" {
 		err = json.Unmarshal([]byte(raw), &b.Config)
 	}
 	b.Next = b.Config.Start
-	if last > 0 {
-		b.Next = last + 1
+	if err == nil && anchorMonth != "" {
+		anchor, err := model.ParsePeriod(anchorMonth)
+		if err != nil {
+			return b, err
+		}
+		b.Next = anchorNumber + anchor.MonthDiff(period)
+		if b.Next < 1 || b.Next > billing.MaxNumber {
+			b.Next = 0 // The user must choose a valid number for this month.
+		}
 		b.Issued = true
 	}
 	return b, err
 }
-func (s *Store) BillingSettings(id int64) (BillingSettings, error) { return loadBilling(s.db, id) }
+func (s *Store) BillingSettings(id int64, period model.Period) (BillingSettings, error) {
+	return loadBilling(s.db, id, period)
+}
 func (s *Store) BillingEnabled(id int64) bool {
 	var enabled bool
 	_ = s.db.QueryRow(`SELECT json_extract(config,'$.Enabled') FROM billing_configs WHERE object_id=?`, id).Scan(&enabled)
@@ -245,7 +269,7 @@ func (s *Store) SaveBillingSettings(id int64, c billing.Config, image []byte) er
 		return err
 	}
 	defer tx.Rollback()
-	old, err := loadBilling(tx, id)
+	old, err := loadBilling(tx, id, model.PeriodNow(s.loc))
 	if err != nil {
 		return err
 	}
@@ -270,14 +294,14 @@ func (s *Store) SaveBillingSettings(id int64, c billing.Config, image []byte) er
 type BillingPackage struct {
 	Document           billing.Document
 	Signature, Archive []byte
+	snapshot           string
 }
 
 func (s *Store) BillingPackage(id int64, m string) (BillingPackage, error) {
 	var p BillingPackage
-	var raw string
-	err := s.db.QueryRow(`SELECT snapshot,signature,archive FROM billing_packages WHERE object_id=? AND month=?`, id, m).Scan(&raw, &p.Signature, &p.Archive)
+	err := s.db.QueryRow(`SELECT snapshot,signature,archive FROM billing_packages WHERE object_id=? AND month=?`, id, m).Scan(&p.snapshot, &p.Signature, &p.Archive)
 	if err == nil {
-		err = json.Unmarshal([]byte(raw), &p.Document)
+		err = json.Unmarshal([]byte(p.snapshot), &p.Document)
 	}
 	return p, err
 }
@@ -345,7 +369,11 @@ func (s *Store) IssueBilling(id int64, month string, build func(BillingSettings)
 		}
 		return s.publishBilling(id, month)
 	}
-	b, err := loadBilling(tx, id)
+	period, err := model.ParsePeriod(month)
+	if err != nil {
+		return err
+	}
+	b, err := loadBilling(tx, id, period)
 	if err != nil {
 		return err
 	}
@@ -364,7 +392,11 @@ func (s *Store) IssueBilling(id int64, month string, build func(BillingSettings)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT INTO billing_packages(object_id,month,number,snapshot,signature,archive,attachment_count) VALUES(?,?,?,?,COALESCE(?,X''),?,?)`, id, month, b.Next, string(raw), b.Signature, p.Archive, n)
+	number, err := availableBillingNumber(tx, id, month, p.Document.Number)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO billing_packages(object_id,month,number,snapshot,signature,archive,attachment_count) VALUES(?,?,?,?,COALESCE(?,X''),?,?)`, id, month, number, string(raw), b.Signature, p.Archive, n)
 	if err != nil {
 		return err
 	}
@@ -502,26 +534,34 @@ func (s *Store) syncBillingArchive() error {
 	return nil
 }
 
+func (s *Store) reviewedBillingPackage(id int64, month, revision string) (BillingPackage, error) {
+	p, err := s.BillingPackage(id, month)
+	if err != nil {
+		return p, err
+	}
+	raw, err := json.Marshal(p.Document)
+	if err != nil {
+		return p, err
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(raw)) != revision {
+		return p, errors.New("Комплект уже изменился. Обновите страницу")
+	}
+	return p, nil
+}
+
 // ReviseBilling atomically replaces a reviewed snapshot and clears its delivery mark.
 func (s *Store) ReviseBilling(id int64, month, revision string, build func(BillingPackage) (BillingPackage, error)) error {
 	s.billingMu.Lock()
 	defer s.billingMu.Unlock()
-	old, err := s.BillingPackage(id, month)
+	old, err := s.reviewedBillingPackage(id, month, revision)
 	if err != nil {
 		return err
-	}
-	raw, err := json.Marshal(old.Document)
-	if err != nil {
-		return err
-	}
-	if fmt.Sprintf("%x", sha256.Sum256(raw)) != revision {
-		return errors.New("Комплект уже изменился. Обновите страницу")
 	}
 	p, err := build(old)
 	if err != nil {
 		return err
 	}
-	raw, err = json.Marshal(p.Document)
+	raw, err := json.Marshal(p.Document)
 	if err != nil {
 		return err
 	}
@@ -534,7 +574,11 @@ func (s *Store) ReviseBilling(id int64, month, revision string, build func(Billi
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.Exec("UPDATE billing_packages SET snapshot=?,archive=?,attachment_count=? WHERE object_id=? AND month=?", string(raw), p.Archive, count, id, month)
+	number, err := availableBillingNumber(tx, id, month, p.Document.Number)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("UPDATE billing_packages SET number=?,snapshot=?,archive=?,attachment_count=? WHERE object_id=? AND month=?", number, string(raw), p.Archive, count, id, month)
 	if err != nil {
 		return err
 	}
@@ -545,4 +589,99 @@ func (s *Store) ReviseBilling(id int64, month, revision string, build func(Billi
 		return err
 	}
 	return s.publishBilling(id, month)
+}
+
+func availableBillingNumber(tx *sql.Tx, id int64, month, raw string) (int, error) {
+	n, err := billing.ParseNumber(raw)
+	if err != nil {
+		return 0, err
+	}
+	var other string
+	err = tx.QueryRow("SELECT month FROM billing_packages WHERE object_id=? AND number=? AND month<>?", id, n, month).Scan(&other)
+	if errors.Is(err, sql.ErrNoRows) {
+		return n, nil
+	}
+	if err == nil {
+		err = fmt.Errorf("номер №%05d уже занят за %s. Укажите другой номер", n, other)
+	}
+	return 0, err
+}
+
+func (s *Store) DeleteBilling(id int64, month, revision string) error {
+	s.billingMu.Lock()
+	defer s.billingMu.Unlock()
+	p, err := s.reviewedBillingPackage(id, month, revision)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec("DELETE FROM billing_mail_status WHERE object_id=? AND month=?", id, month); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("DELETE FROM billing_packages WHERE object_id=? AND month=?", id, month); err != nil {
+		return err
+	}
+	// Until commit the stored archive can restore any partially removed files.
+	if err := s.removePublishedBilling(id, month, p); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) removePublishedBilling(id int64, month string, p BillingPackage) error {
+	folder := s.BillingFolder(id, p.Document)
+	if folder == "" || p.Document.Month != month {
+		return errors.New("неверный месяц архива")
+	}
+	dataDir := filepath.Dir(s.path)
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dir, err := filepath.Rel(dataDir, folder)
+	if err != nil {
+		return err
+	}
+	z, err := zip.NewReader(bytes.NewReader(p.Archive), int64(len(p.Archive)))
+	if err != nil {
+		return err
+	}
+	for _, f := range z.File {
+		if !filepath.IsLocal(f.Name) || strings.ContainsAny(f.Name, "/\\:") {
+			return errors.New("неверный файл комплекта")
+		}
+		name := filepath.Join(dir, f.Name)
+		info, err := root.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || uint64(info.Size()) != f.UncompressedSize64 {
+			continue
+		}
+		data, err := root.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		if crc32.ChecksumIEEE(data) == f.CRC32 {
+			if err := root.Remove(name); err != nil {
+				return err
+			}
+		}
+	}
+	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(dir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err == nil && len(entries) == 0 {
+		return root.Remove(dir)
+	}
+	return err
 }

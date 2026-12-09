@@ -84,15 +84,29 @@
   const draftState = document.querySelector('#draft-state');
   const missingButton = document.querySelector('#bill-missing');
   const draftFields = () => [...form.querySelectorAll('input[name]:not([type=hidden])')];
-  function firstMissing() { return draftFields().find(el => !el.value || !el.validity.valid); }
-  missingButton.onclick = () => firstMissing()?.focus();
+  const serviceFields = [...form.querySelectorAll('.bill-fields')].map(row => [...row.querySelectorAll('input')]);
+  function missingFields() {
+    let started = false;
+    for (const fields of serviceFields) {
+      const active = fields.some(el => el.value !== '' || el.validity.badInput);
+      for (const el of fields) el.required = active;
+      started ||= active;
+      if (fields.length === 2) {
+        const [qty, amount] = fields;
+        qty.setCustomValidity(qty.valueAsNumber === 0 && amount.valueAsNumber > 0
+          ? 'Укажите количество для положительного начисления.' : '');
+      }
+    }
+    return {started, invalid: draftFields().filter(el => !el.validity.valid)};
+  }
+  missingButton.onclick = () => (missingFields().invalid[0] || serviceFields[0]?.[0])?.focus();
   function summarize() {
-    const incomplete = draftFields().filter(el => !el.value || !el.validity.valid).length;
+    const {started, invalid} = missingFields();
     const count = [...files.values()].reduce((n,group) => n + group.length, 0);
-    missingButton.hidden = !incomplete;
+    missingButton.hidden = started && !invalid.length;
     const total = document.querySelector('#bill-total').textContent;
     document.querySelector('#issue-summary').textContent =
-      (incomplete ? 'Осталось заполнить полей: ' + incomplete : 'Готово к выпуску') +
+      (!started ? 'Заполните хотя бы одну услугу' : invalid.length ? 'Проверьте поля: ' + invalid.length : 'Готово к выпуску') +
       ' · К оплате: ' + total + ' · Счёт и акт · Вложений: ' + count;
   }
   async function persistDraft(withFiles = false) {
@@ -114,7 +128,8 @@
         if (revision !== filesRevision || issuing) return;
       }
       const tx = draftDB.transaction(withFiles ? ['fields','files'] : ['fields'], 'readwrite');
-      tx.objectStore('fields').put(Object.fromEntries(draftFields().map(el => [el.name,el.value])),path);
+      const values = draftFields().filter(el => el.name !== 'number' || el.value !== el.defaultValue);
+      tx.objectStore('fields').put(Object.fromEntries(values.map(el => [el.name,el.value])),path);
       if (withFiles) tx.objectStore('files').put(groups,path);
       await new Promise((resolve,reject) => { tx.oncomplete=resolve; tx.onabort=reject; });
       if (revision !== filesRevision) return;
@@ -177,11 +192,6 @@
     const version = ++revision;
     clearTimeout(previewTimer);
     previewController?.abort();
-    const amounts = [...form.querySelectorAll('[name^=amt_]')];
-    const total = amounts.every(el => el.value && el.validity.valid)
-      ? amounts.reduce((sum, el) => sum + Math.round(Number(el.value) * 100), 0) / 100 : null;
-    document.querySelector('#bill-total').textContent = total === null ? '—' :
-      total.toLocaleString('ru-RU', {minimumFractionDigits:2, maximumFractionDigits:2}) + ' ₽';
     persistDraft();
     previewTimer = setTimeout(async () => {
       previewController = new AbortController();
@@ -189,6 +199,8 @@
         const res = await post('/preview', new URLSearchParams(new FormData(form)), {signal:previewController.signal});
         const data = await res.json();
         if (version !== revision) return;
+        document.querySelector('#bill-total').textContent = data.Total;
+        summarize();
         data.Pages.forEach((pages, i) => {
           const parent = root.querySelector('[data-preview="' + i + '"]');
           parent.innerHTML = pages.join('');
@@ -421,6 +433,11 @@
   openDraft();
   form.onsubmit = async event => {
     event.preventDefault(); if (pending.size || issuing || preparingAdvance) return;
+    if (!missingFields().started) {
+      showFormNotice('Заполните хотя бы одну услугу за выбранный месяц.').then(() => serviceFields[0]?.[0].focus());
+      return;
+    }
+    if (!form.reportValidity()) return;
     issuing = true; issue.disabled = true; status.textContent = 'Сохранение комплекта на сервере…';
     clearTimeout(previewTimer);
     previewController?.abort();

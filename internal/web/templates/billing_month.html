@@ -8,15 +8,17 @@
 {{if .Saved}}<div>Дата документов<br><strong>{{.Doc.Date}}</strong></div>{{else}}<div class="bill-date"><label for="bill-date-text">Дата документов</label><div class="bill-date-field">
 <input id="bill-date-text" type="text" name="date" value="{{.Doc.Date}}" placeholder="ДД.ММ.ГГГГ" pattern="[0-9]{2}\.[0-9]{2}\.[0-9]{4}" maxlength="10" required>
 <span class="bill-date-picker">{{template "icon-calendar"}}<input id="bill-date-picker" type="date" value="{{.Date}}" aria-label="Выбрать дату документов в календаре"></span></div></div>{{end}}
+{{if not .Saved}}<label>Номер счёта и акта<input type="text" name="number" inputmode="numeric" pattern="[0-9]{1,9}" maxlength="9" value="{{.Doc.Number}}" required></label>{{end}}
 <div class="bill-total"><small>К оплате</small><strong id="bill-total">{{.Doc.Total}}</strong></div></div>
 {{if not .Saved}}<div class="bill-inputs">
 <section class="panel form-section bill-services"><h2>Расчёт за месяц</h2>
+<p class="muted">Заполните услуги за этот месяц. Пустые строки будут пропущены.</p>
 {{range .Rows}}<div class="bill-service" data-service="{{.ID}}">
 <div class="bill-service-info"><h3>{{if or (eq .ID "power") .AmountOnly}}{{template "icon-bolt"}}{{else if eq .ID "heat"}}{{template "icon-heat"}}{{else}}{{template "icon-drop"}}{{end}}<span>{{.Name}}{{if .Period}} за {{.Period}}{{end}}</span></h3>
 <button type="button" class="iconbtn" data-pick="{{.ID}}" aria-label="{{.Upload}}{{if .Period}} за {{.Period}}{{end}}" title="{{.Upload}}{{if .Period}} за {{.Period}}{{end}}">{{template "icon-upload"}}</button><input type="file" hidden data-upload="{{.ID}}" accept="application/pdf" {{if eq .ID "power_advance"}}multiple{{end}}>
 <small class="muted" role="status" data-source>{{if eq .ID "power"}}Из строки «Итого начислено»{{end}}</small></div>
-<div class="bill-fields">{{if not .AmountOnly}}<label>Количество, {{.Unit}}<input type="number" min="0" max="999999999" step=".000001" name="qty_{{.ID}}" required></label>{{end}}
-<label>Начислено, ₽<input type="number" min="0" max="999999999.99" step=".01" name="amt_{{.ID}}" required></label></div>
+<div class="bill-fields">{{if not .AmountOnly}}<label>Количество, {{.Unit}}<input type="number" min="0" max="999999999" step=".000001" name="qty_{{.ID}}"></label>{{end}}
+<label>Начислено, ₽<input type="number" min="0" max="999999999.99" step=".01" name="amt_{{.ID}}"></label></div>
 </div>{{end}}</section>
 <aside class="bill-file-panel"><section class="panel form-section bill-stack bill-attachments"><h2>Файлы</h2><div class="bill-file-actions"><button type="button" class="btn btn-ghost" data-pick="receipt">{{template "icon-upload"}}Загрузить чеки</button><button type="button" class="btn btn-ghost" id="bill-download" disabled>{{template "icon-download"}}Скачать ZIP</button></div><p class="bill-status" role="status" id="archive-status"></p><input type="file" hidden data-upload="receipt" accept="application/pdf,image/png,image/jpeg" multiple>
 <details open><summary>Все вложения <span id="bill-count">0</span></summary><ul id="bill-files"></ul></details></section><div class="bill-issue-actions"><p id="issue-summary" aria-live="polite"></p><button type="button" class="btn btn-ghost" id="bill-missing" hidden>Перейти к незаполненному полю</button><p id="draft-state" role="status"></p><button type="submit" id="issue" class="btn btn-primary">Сформировать счёт и акт</button><p role="status" class="bill-status" id="bill-status"></p></div></aside></div>{{end}}
@@ -27,6 +29,8 @@
 <ul class="bill-saved-files">{{range $i,$name:=.Files}}{{if lt $i 2}}<li><a href="{{$.Path}}/files/{{$i}}">{{$name}}</a></li>{{end}}{{end}}</ul>
 {{if gt (len .Files) 2}}<div class="bill-stack bill-attachments"><h2>Файлы</h2><ul>{{range $i,$name:=.Files}}{{if ge $i 2}}<li><a href="{{$.Path}}/files/{{$i}}">{{$name}}</a></li>{{end}}{{end}}</ul><div><a class="btn btn-ghost" href="{{.Path}}/files/attachments">{{template "icon-download"}}Скачать ZIP</a></div></div>{{end}}
 <div class="bill-actions"><a class="btn btn-primary" href="{{.Path}}/edit">Редактировать счёт и акт</a><a class="btn btn-ghost" href="{{.Path}}/print" target="_blank" rel="noopener">Распечатать</a><a class="btn btn-ghost" href="{{.Path}}/files/all">Скачать комплект</a><button class="btn btn-primary" type="button" id="compose" aria-expanded="false">Отправить по почте</button></div>
+<form method="post" action="{{.Path}}/delete" data-confirm="Удалить счёт и акт №{{.Doc.Number}} за {{.Doc.Period}} вместе с вложениями и отметками об оплате и отправке?">
+<input type="hidden" name="revision" value="{{.Revision}}"><button type="submit" class="btn btn-danger">Удалить счёт и акт за {{.Doc.Period}}</button></form>
 <form id="bill-mail" class="bill-stack" hidden><h2>Письмо арендатору</h2><input type="hidden" name="revision" value="{{.Revision}}">
 <label>Кому<input name="to" type="email" required value="{{.Doc.Email}}"></label><label>Тема<input name="subject" required value="{{.Doc.Subject}}"></label><label>Текст письма<textarea rows="4" name="body">{{.Doc.Body}}</textarea></label><details open><summary>Вложения · {{len .Files}}</summary><ul>{{range .Files}}<li>{{.}}</li>{{end}}</ul></details><div><button class="btn btn-primary">Отправить с вложениями</button></div><p role="status" id="mail-status"></p></form></section>{{end}}
 </div><script defer src="/assets/billing.js?v={{.AssetVersion}}"></script>{{end}}

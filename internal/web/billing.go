@@ -54,7 +54,7 @@ func (s *Server) billingRoutes(mux *http.ServeMux) {
 			} else {
 				p = s.periodParam(r, "m", p)
 			}
-			b, err := s.Store.BillingSettings(id)
+			b, err := s.Store.BillingSettings(id, p)
 			if err != nil {
 				http.Error(w, "Не удалось прочитать настройки", 500)
 				return
@@ -74,6 +74,7 @@ func (s *Server) billingRoutes(mux *http.ServeMux) {
 	route("GET "+path, s.billMonth)
 	route("GET "+path+"/edit", s.billEdit)
 	route("POST "+path+"/edit", s.billEdit)
+	route("POST "+path+"/delete", s.billDelete)
 	route("POST "+path+"/recognize/{kind}", s.billRecognize)
 	route("POST "+path+"/preview", s.billPreview)
 	route("POST "+path+"/issue", s.billIssue)
@@ -151,7 +152,7 @@ func (s *Server) billSaveSetup(w http.ResponseWriter, r *http.Request, q billReq
 	if q.b.Issued {
 		c.Start = q.b.Config.Start
 	}
-	if c.Start < 1 || c.Start > 999999999 {
+	if c.Start < 1 || c.Start > billing.MaxNumber {
 		return errors.New("стартовый номер должен быть от 1 до 999999999")
 	}
 	if len(c.Services) != len(c.Rows()) || c.Enabled && (len(c.Services) == 0 || c.Seller == "" || c.Buyer == "") {
@@ -324,7 +325,15 @@ func (q billRequest) document(r *http.Request, final bool) (billing.Document, er
 	if parsed, err := time.Parse("02.01.2006", date); err == nil {
 		date = parsed.Format(time.DateOnly)
 	}
-	return billing.NewDocument(q.b.Config, q.obj.Title(), q.p, date, q.b.Next, v, final)
+	number := q.b.Next
+	if r.PostForm.Has("number") {
+		var err error
+		number, err = billing.ParseNumber(r.PostFormValue("number"))
+		if err != nil {
+			return billing.Document{}, err
+		}
+	}
+	return billing.NewDocument(q.b.Config, q.obj.Title(), q.p, date, number, v, final)
 }
 func (s *Server) billPreview(w http.ResponseWriter, r *http.Request, q billRequest) error {
 	d, err := q.document(r, false)
@@ -566,7 +575,7 @@ func (s *Server) billMail(w http.ResponseWriter, r *http.Request, q billRequest)
 	if err = mailer.SendFiles(s.loadSMTP().config(), r.PostFormValue("to"), r.PostFormValue("subject"), r.PostFormValue("body"), files); err != nil {
 		return fmt.Errorf("письмо не отправлено: %w", err)
 	}
-	if err := s.Store.MarkBillingSent(q.obj.ID, q.p.String()); err != nil {
+	if err := s.Store.MarkBillingSent(q.obj.ID, q.p.String(), p); err != nil {
 		return fmt.Errorf("письмо отправлено, но статус не сохранён: %w", err)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -598,6 +607,13 @@ func (s *Server) billEdit(w http.ResponseWriter, r *http.Request, q billRequest)
 				return p, errors.New("Укажите дату ДД.ММ.ГГГГ")
 			}
 			d.Date = date.Format("02.01.2006")
+			if r.PostForm.Has("number") {
+				n, err := billing.ParseNumber(r.PostFormValue("number"))
+				if err != nil {
+					return p, err
+				}
+				d.Number = fmt.Sprintf("%05d", n)
+			}
 			d.Seller = r.PostFormValue("seller")
 			d.Bank = r.PostFormValue("bank")
 			d.Buyer = r.PostFormValue("buyer")
@@ -660,6 +676,18 @@ func (s *Server) billEdit(w http.ResponseWriter, r *http.Request, q billRequest)
 		Revision: revision,
 		Path:     q.path(),
 	})
+	return nil
+}
+
+func (s *Server) billDelete(w http.ResponseWriter, r *http.Request, q billRequest) error {
+	if err := s.Store.DeleteBilling(q.obj.ID, q.p.String(), r.PostFormValue("revision")); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			http.NotFound(w, r)
+			return nil
+		}
+		return err
+	}
+	s.redirect(w, r, fmt.Sprintf("/?object=%d&m=%s", q.obj.ID, q.p))
 	return nil
 }
 

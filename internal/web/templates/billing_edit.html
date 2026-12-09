@@ -10,7 +10,10 @@
   </div>
   <form method="post" class="panel form-section bill-stack">
     <input type="hidden" name="revision" value="{{.Revision}}">
-    <label class="field-short">Дата документов<input name="date" value="{{.Doc.Date}}" placeholder="ДД.ММ.ГГГГ" required></label>
+    <div class="form-grid">
+      <label>Номер счёта и акта<input name="number" inputmode="numeric" pattern="[0-9]{1,9}" maxlength="9" value="{{.Doc.Number}}" required></label>
+      <label>Дата документов<input name="date" value="{{.Doc.Date}}" placeholder="ДД.ММ.ГГГГ" required></label>
+    </div>
     <div class="form-grid">
       <label>Исполнитель<textarea name="seller" rows="4">{{.Doc.Seller}}</textarea></label>
       <label>Заказчик<textarea name="buyer" rows="4">{{.Doc.Buyer}}</textarea></label>

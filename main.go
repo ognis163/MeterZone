@@ -22,7 +22,7 @@ import (
 	WebCl "indextro/internal/web"
 )
 
-const version = "1.7.3"
+const version = "1.7.4"
 
 //go:embed DejaVuSans.ttf
 var fontBytes []byte
@@ -219,3 +219,4 @@ func envInt(key string, def int) int {
 	}
 	return def
 }
+
